@@ -21,7 +21,7 @@ const expectancy=ts=>{const w=ts.filter(t=>t.outcome==="win"),l=ts.filter(t=>t.o
 const profitFactor=ts=>{const w=totR(ts.filter(t=>t.outcome==="win")),l=Math.abs(totR(ts.filter(t=>t.outcome==="loss")));if(l===0)return w>0?Infinity:0;return w/l;};
 const monthKey=d=>(d||"").slice(0,7)||"UNDATED";
 const monthLabel=k=>{if(k==="UNDATED")return"UNDATED";const[y,m]=k.split("-");const MN=["JAN","FEB","MAR","APR","MAY","JUN","JUL","AUG","SEP","OCT","NOV","DEC"];return MN[+m-1]+" "+y;};
-const ALL_FIELDS=["date","pair","session","timeframe","direction","tradingSystem","entryThesis","wouldTakeRossAlone","wouldTakeElderAlone","rhType","entryType","pivotWidth","attempt","point1","point2","point3","hookPrice","macdSlope","ema13","forceIndex","oscType","oscReading","pullback","valueZone","impulseSystem","divergence","htf","tripleScreen","entryQuality","volatility","newsImpact","rules","positionSize","entry","sl","tp","exitPrice","exitReason","result","pnl","rr","overnightFin","emoPre","emoPost","tags","chartUrl","chartPost","chartDaily","notes"];
+const ALL_FIELDS=["date","pair","session","timeframe","direction","tradingSystem","entryThesis","wouldTakeRossAlone","wouldTakeElderAlone","rhType","entryType","pivotWidth","attempt","point1","point2","point3","hookPrice","macdSlope","ema13","forceIndex","oscType","oscReading","pullback","valueZone","impulseSystem","divergence","elderStrategy","weeklyImpulse","dailyImpulse","priceVsValue","falseBreakout","perfection","fbLevel","fbExtreme","closedInside","divIndicator","divP1","divP2","divH1","divH2","divZeroCross","divBars","marketState","congestionBars","rangeHigh","rangeLow","rangeEnvelope","oscUsed","entryQualityMax","impulseVeto","htf","tripleScreen","entryQuality","volatility","newsImpact","rules","positionSize","entry","sl","tp","exitPrice","exitReason","result","pnl","rr","overnightFin","emoPre","emoPost","tags","chartUrl","chartPost","chartDaily","notes"];
 const EXIT_REASONS=["Stop Loss Hit (Rh Pivot)","Profit Target Hit (R-multiple)","Hit Resistance (Long exit)","Hit Support (Short exit)","Opposing Hook","Ledge Break","MA Cross","Trailing Stop Hit","RSI/MACD Divergence","Time Stop","Manual / Discretionary"];
 
 const doCSV=trades=>{
@@ -62,9 +62,20 @@ const RH_TYPES=["None","Ross Hook Long","Ross Hook Short","1-2-3 Bottom","1-2-3 
 const ENTRY_T=["Standard Breakout","TTE (Trader's Trick)","Pullback Re-entry"];
 const PIVOT_W=["Tight","Normal","Wide"];
 const ATTEMPTS=["1st","2nd Re-entry","3rd+"];
-const VALUE_ZONE=["In Value Zone","Outside Value Zone"];
-const IMPULSE=["Green (no new shorts)","Blue (neutral)","Red (no new longs)"];
-const DIVERGENCE=["None","Bullish Divergence","Bearish Divergence"];
+const PRICE_VS_VALUE=["Below value","In value zone","Above value"];
+/* Impulse readings. "Blue after Red/Green" matter because Elder's Trade Apgar scores
+   a blue bar that follows the opposite colour highest. */
+const IMPULSE_OPTS=["Green","Red","Blue after Red","Blue after Green","Blue (other)"];
+const ELDER_STRATS=["False breakout + divergence","Pullback to value","Fade an extreme"];
+const STRAT_HINTS={
+  "False breakout + divergence":"Reversal. Price breaks a support/resistance level, a bar closes back inside it, and a divergence confirms. Stop near the false-breakout extreme; target the value zone.",
+  "Pullback to value":"Continuation, for a powerful trend. Price pulls back into the value zone (between the 13 and 26 EMAs). Not a range strategy.",
+  "Fade an extreme":"Counter-trend. Fade an overstretched move at a channel wall, ideally with a divergence. Target the value zone.",
+};
+const MARKET_STATES=["Trend up","Trend down","Range / congestion"];
+const FB_OPTS=["None","In place","Near / about to happen"];
+const PERF_OPTS=["Neither timeframe","One timeframe","Both timeframes"];
+const DIV_INDICATORS=["MACD-Histogram","Force Index","Other oscillator"];
 /* Elder's actual Screen 1 (weekly tide) and Screen 2 (daily wave) inputs,
    replacing the old single "MA Crossover" dropdown with what the method
    really asks you to check. */
@@ -105,44 +116,188 @@ const liDomScore=(d,sel)=>d.metrics.reduce((s,m)=>s+(sel[m.id]??0),0);
 const liGate=s=>s>=32?"OPTIMAL — FULL SIZE":s>=24?"GOOD — STANDARD SIZE":s>=16?"MARGINAL — REDUCE SIZE":"POOR — DO NOT TRADE";
 const liColor=s=>s>=32?"#00cc44":s>=24?"#ffaa33":s>=16?"#ff8c00":"#cc2200";
 
-/* Entry quality now adapts to the active system */
-const QF_ROSS=[
-  {text:"+1  STRUCTURE — Clean Rh pivot identified (rhType ≠ None)",auto:t=>t.rhType&&t.rhType!=="None"},
-  {text:"+1  DIRECTION — HTF/Daily bias clearly aligned (not Neutral)",auto:t=>t.htf&&t.htf!=="Neutral"},
-  {text:"+1  RISK/WIDTH — Tight or Normal pivot width",auto:t=>t.pivotWidth!=="Wide"},
-  {text:"+1  RISK/REWARD — R:R ≥ 1:2 (calculated before entry)",auto:t=>+t.rr>=2},
-  {text:"+1  DISCIPLINE — Rules followed, calm state, no Red/Orange news",auto:t=>t.rules==="Yes"&&t.emoPre!=="FOMO"&&t.emoPre!=="Revenge"&&t.newsImpact!=="Red"&&t.newsImpact!=="Orange"},
-];
-/* Screen 1 (weekly tide) passes when the MACD-Histogram slope and the
-   13-week EMA direction both agree with the trade direction — Elder's
-   actual definition, not just a count of how many screens "feel" aligned. */
+/* ELDER-LOGIC-START
+   Everything below is plain functions of a trade object, so it can be tested
+   without React. Sources: Elder, The New Trading for a Living (Wiley, 2014);
+   Ross, Trading By The Book and Trading the Ross Hook. Where a rule is my own
+   draft rather than the author's, the on-screen title says so. */
+const num=v=>(v===""||v===undefined||v===null)?NaN:+v;
+const impColor=s=>{const x=(s||"").toLowerCase();return x.startsWith("red")?"Red":x.startsWith("green")?"Green":x.startsWith("blue")?"Blue":"";};
+/* Trades saved before the weekly/daily split kept one reading in impulseSystem;
+   it is treated as the daily reading. */
+const dailyImp=t=>t.dailyImpulse||t.impulseSystem||"";
+/* Elder's veto: red on EITHER the weekly or the daily chart forbids buying;
+   green on EITHER forbids shorting. Blue forbids nothing. */
+const elderBlocked=t=>{
+  const cols=[impColor(t.weeklyImpulse),impColor(dailyImp(t))];
+  return t.direction==="Long"?cols.includes("Red"):cols.includes("Green");
+};
+const vetoReason=t=>{
+  const bad=t.direction==="Long"?"Red":"Green";
+  const parts=[];
+  if(impColor(t.weeklyImpulse)===bad)parts.push("weekly impulse is "+bad);
+  if(impColor(dailyImp(t))===bad)parts.push("daily impulse is "+bad);
+  return parts.join(" and ");
+};
+const pvv=t=>t.priceVsValue||(t.valueZone==="In Value Zone"?"In value zone":"");
+const discipline=t=>t.rules==="Yes"&&t.emoPre!=="FOMO"&&t.emoPre!=="Revenge"&&t.newsImpact!=="Red"&&t.newsImpact!=="Orange";
 const screen1Aligned=t=>{
   const macdUp=t.macdSlope==="Up",macdDown=t.macdSlope==="Down";
   const emaUp=t.ema13==="Rising",emaDown=t.ema13==="Falling";
   return t.direction==="Long"?(macdUp&&emaUp):(macdDown&&emaDown);
 };
-const QF_ELDER=[
-  {text:"+1  SCREEN 1 — Weekly MACD-Histogram slope & 13-week EMA agree with direction",auto:t=>screen1Aligned(t)&&t.tripleScreen==="3"},
-  {text:"+1  IMPULSE — entry not against impulse system color",auto:t=>!((t.impulseSystem||"").startsWith("Red")&&t.direction==="Long")&&!((t.impulseSystem||"").startsWith("Green")&&t.direction==="Short")},
-  {text:"+1  VALUE ZONE — entry taken inside the value zone",auto:t=>t.valueZone==="In Value Zone"},
-  {text:"+1  RISK/REWARD — R:R ≥ 1:2 (calculated before entry)",auto:t=>+t.rr>=2},
-  {text:"+1  DISCIPLINE — Rules followed, calm state, no Red/Orange news",auto:t=>t.rules==="Yes"&&t.emoPre!=="FOMO"&&t.emoPre!=="Revenge"&&t.newsImpact!=="Red"&&t.newsImpact!=="Orange"},
-];
-const elderBlocked=t=>((t.impulseSystem||"").startsWith("Red")&&t.direction==="Long")||((t.impulseSystem||"").startsWith("Green")&&t.direction==="Short");
-const discipline=t=>t.rules==="Yes"&&t.emoPre!=="FOMO"&&t.emoPre!=="Revenge"&&t.newsImpact!=="Red"&&t.newsImpact!=="Orange";
-/* Hybrid is an AND of both systems' gates, not a blended subset — each line below only
-   passes when BOTH the Ross condition AND the matching Elder condition hold. A trade that
-   only satisfies one side scores lower here than it would under that system alone, which is
-   the point: Hybrid should be harder to pass cleanly, not easier. */
-const QF_HYBRID=[
-  {text:"+1  STRUCTURE — Rh/1-2-3 valid AND Screen 1 (MACD slope + 13-wk EMA) aligned",auto:t=>(t.rhType&&t.rhType!=="None")&&screen1Aligned(t)&&t.tripleScreen==="3"},
-  {text:"+1  ENTRY ZONE — Tight/Normal pivot AND inside Elder's value zone",auto:t=>t.pivotWidth!=="Wide"&&t.valueZone==="In Value Zone"},
-  {text:"+1  MOMENTUM/DIRECTION — HTF bias aligned AND not against impulse colour",auto:t=>t.htf&&t.htf!=="Neutral"&&!elderBlocked(t)},
+
+/* Divergence tests. Mandatory ones follow Elder's MACD-Histogram rules: the second
+   price extreme goes beyond the first, the second histogram extreme is shallower,
+   and the histogram crosses its zero line in between (no crossing, no divergence).
+   Quality ones (20-40 bars apart, second extreme at most half as deep) are ideals
+   the book says produce the best signals, so they never invalidate a divergence. */
+const divCheck=t=>{
+  const long=t.direction==="Long";
+  const p1=num(t.divP1),p2=num(t.divP2),h1=num(t.divH1),h2=num(t.divH2),bars=num(t.divBars);
+  const havePrice=!isNaN(p1)&&!isNaN(p2),haveHist=!isNaN(h1)&&!isNaN(h2);
+  const mand=[
+    {label:"Second price extreme is beyond the first",ok:havePrice?(long?p2<p1:p2>p1):null},
+    {label:"Second histogram extreme is shallower, on the same side of zero",ok:haveHist?((long?h1<0:h1>0)&&h1*h2>0&&Math.abs(h2)<Math.abs(h1)):null},
+    {label:"Histogram crossed its zero line between the two extremes",ok:t.divZeroCross==="Yes"?true:t.divZeroCross==="No"?false:null},
+  ];
+  if(t.elderStrategy==="False breakout + divergence"){
+    mand.push({label:"A bar closed back inside the broken level",ok:t.closedInside==="Yes"?true:t.closedInside==="No"?false:null});
+  }
+  const qual=[
+    {label:"Extremes about 20-40 bars apart",ok:isNaN(bars)?null:(bars>=20&&bars<=40)},
+    {label:"Second histogram extreme no more than half as deep as the first",ok:(haveHist&&h1!==0)?(Math.abs(h2)/Math.abs(h1)<=0.5):null},
+  ];
+  return {mand,qual,valid:mand.every(m=>m.ok===true),anyFilled:mand.some(m=>m.ok!==null)};
+};
+
+/* Elder's published Trade Apgar for "divergence with a false breakout" (Ch. 58, Figs 58.2-58.3).
+   Longs: impulse red 0 / green 1 / blue after red 2. Price: above value 0 / in zone 1 / below value 2.
+   Shorts mirror both. Pass = total of 7 or more with no zero. A blue bar that does NOT follow
+   the opposite colour is not in his table; it scores 1 here, which is my assumption. */
+const impPts=(opt,dir)=>{
+  const c=impColor(opt);if(!c)return null;
+  const against=dir==="Long"?"Red":"Green",withIt=dir==="Long"?"Green":"Red";
+  if(c===against)return 0;
+  if(c===withIt)return 1;
+  const after=dir==="Long"?/after red/i:/after green/i;
+  return after.test(opt)?2:1;
+};
+const pricePts=(v,dir)=>{
+  if(!v)return null;
+  if(v==="In value zone")return 1;
+  const cheap=dir==="Long"?"Below value":"Above value";
+  return v===cheap?2:0;
+};
+const apgarRows=t=>{
+  const dir=t.direction,fb=FB_OPTS.indexOf(t.falseBreakout),pf=PERF_OPTS.indexOf(t.perfection);
+  return [
+    {text:"Weekly impulse",pts:impPts(t.weeklyImpulse,dir),note:t.weeklyImpulse||"not set"},
+    {text:"Daily impulse",pts:impPts(dailyImp(t),dir),note:dailyImp(t)||"not set"},
+    {text:"Daily price vs value",pts:pricePts(pvv(t),dir),note:pvv(t)||"not set"},
+    {text:"False breakout",pts:fb>=0?fb:null,note:t.falseBreakout||"not set"},
+    {text:"Perfection",pts:pf>=0?pf:null,note:t.perfection||"not set"},
+  ];
+};
+
+/* Scores for the other strategies are MY drafts, not Elder's, and the titles say so. */
+const QF_ROSS=[
+  {text:"+1  STRUCTURE — Clean Rh pivot identified (rhType ≠ None)",auto:t=>t.rhType&&t.rhType!=="None"},
+  {text:"+1  DIRECTION — HTF/Daily bias clearly aligned (not Neutral)",auto:t=>t.htf&&t.htf!=="Neutral"},
+  {text:"+1  RISK/WIDTH — Tight or Normal pivot width",auto:t=>t.pivotWidth!=="Wide"},
   {text:"+1  RISK/REWARD — R:R ≥ 1:2 (calculated before entry)",auto:t=>+t.rr>=2},
   {text:"+1  DISCIPLINE — Rules followed, calm state, no Red/Orange news",auto:discipline},
 ];
-const qfFor=t=>t.tradingSystem==="Elder"?QF_ELDER:t.tradingSystem==="Hybrid"?QF_HYBRID:QF_ROSS;
-const autoQ=t=>qfFor(t).filter(q=>q.auto(t)).length;
+const QF_PULLBACK=[
+  {text:"+1  SCREEN 1 — Weekly MACD-Histogram slope & 13-week EMA agree with direction",auto:t=>screen1Aligned(t)&&t.tripleScreen==="3"},
+  {text:"+1  IMPULSE — neither weekly nor daily impulse vetoes this direction",auto:t=>!elderBlocked(t)},
+  {text:"+1  VALUE — price is inside the value zone",auto:t=>pvv(t)==="In value zone"},
+  {text:"+1  RISK/REWARD — R:R ≥ 1:2 (calculated before entry)",auto:t=>+t.rr>=2},
+  {text:"+1  DISCIPLINE — Rules followed, calm state, no Red/Orange news",auto:discipline},
+];
+const QF_FADE=[
+  {text:"+1  EXTREME — price well away from value (below for longs, above for shorts)",auto:t=>t.direction==="Long"?pvv(t)==="Below value":pvv(t)==="Above value"},
+  {text:"+1  DIVERGENCE — all mandatory divergence tests pass",auto:t=>divCheck(t).valid},
+  {text:"+1  IMPULSE — neither weekly nor daily impulse vetoes this direction",auto:t=>!elderBlocked(t)},
+  {text:"+1  RISK/REWARD — R:R ≥ 1:2 with the target at value",auto:t=>+t.rr>=2},
+  {text:"+1  DISCIPLINE — Rules followed, calm state, no Red/Orange news",auto:discipline},
+];
+/* Hybrid = both systems' gates must hold. Ross hooks need a trend, so Hybrid is a
+   continuation trade and uses the in-value-zone test. */
+const QF_HYBRID=[
+  {text:"+1  STRUCTURE — Rh/1-2-3 valid AND Screen 1 (MACD slope + 13-wk EMA) aligned",auto:t=>(t.rhType&&t.rhType!=="None")&&screen1Aligned(t)&&t.tripleScreen==="3"},
+  {text:"+1  ENTRY ZONE — Tight/Normal pivot AND inside Elder's value zone",auto:t=>t.pivotWidth!=="Wide"&&pvv(t)==="In value zone"},
+  {text:"+1  MOMENTUM/DIRECTION — HTF bias aligned AND no impulse veto",auto:t=>t.htf&&t.htf!=="Neutral"&&!elderBlocked(t)},
+  {text:"+1  RISK/REWARD — R:R ≥ 1:2 (calculated before entry)",auto:t=>+t.rr>=2},
+  {text:"+1  DISCIPLINE — Rules followed, calm state, no Red/Orange news",auto:discipline},
+];
+
+/* One entry point for scoring. The veto and the score agree: a vetoed trade never passes,
+   whatever its points. Elder's Apgar keeps its native 0-10 scale; nothing is rescaled. */
+const scoreInfo=t=>{
+  const sys=t.tradingSystem;
+  const veto=sys!=="Joe Ross"&&elderBlocked(t);
+  if(sys==="Elder"&&t.elderStrategy==="False breakout + divergence"){
+    const rows=apgarRows(t);
+    const score=rows.reduce((a,r)=>a+(r.pts||0),0);
+    const hasZero=rows.some(r=>r.pts===0),incomplete=rows.some(r=>r.pts===null);
+    const pass=score>=7&&!hasZero&&!incomplete&&!veto;
+    return {kind:"apgar",title:"ELDER'S TRADE APGAR — published scoring, false breakout + divergence",score,max:10,
+      items:rows.map(r=>({text:r.text+": "+r.note,pts:r.pts,max:2})),pass,veto,hasZero,incomplete,
+      label:veto?"VETOED — the impulse system forbids this direction":incomplete?"INCOMPLETE — answer every row":hasZero?"FAIL — a zero rejects the trade":score<7?"FAIL — below 7":"PASS — 7 or more and no zero"};
+  }
+  let list,title;
+  if(sys==="Hybrid"){list=QF_HYBRID;title="HYBRID SCORE — own design, out of 5";}
+  else if(sys==="Elder"){
+    if(t.elderStrategy==="Fade an extreme"){list=QF_FADE;title="FADE-AN-EXTREME SCORE — my draft, not Elder's, out of 5";}
+    else{list=QF_PULLBACK;title=(t.elderStrategy==="Pullback to value"?"PULLBACK-TO-VALUE SCORE":"ELDER SCORE (no strategy chosen, scored as a pullback)")+" — my draft, not Elder's, out of 5";}
+  }else{list=QF_ROSS;title="JOE ROSS SCORE — own design, out of 5";}
+  const items=list.map(q=>({text:q.text,pts:q.auto(t)?1:0,max:1}));
+  const score=items.reduce((a,i)=>a+i.pts,0);
+  return {kind:"draft",title,score,max:5,items,pass:score>=4&&!veto,veto,hasZero:false,incomplete:false,
+    label:veto?"VETOED — the impulse system forbids this direction":score===5?"EXCELLENT — FULL SIZE":score===4?"GOOD — STANDARD SIZE":score===3?"MARGINAL — HALF SIZE OR SKIP":score===2?"WEAK — SKIP":"INVALID — DO NOT TRADE"};
+};
+const scoreTone=i=>i.pass?"#00cc44":(i.veto||i.hasZero)?"#cc2200":(i.score/i.max>=0.6?"#ffaa33":"#cc2200");
+const autoQ=t=>scoreInfo(t).score;
+
+/* Ross sorts congestion by bar count: ledge 3-10, "no-man's land" 11-21, trading range 21+
+   (Trading By The Book, pp. 223, 229-251). Envelope: breakout is a close beyond the range
+   by 0.236 (or 0.146) of its height; the inner envelope sits 0.146 inside each edge; the
+   first target for a trade inside the range is the middle. */
+const rangeClass=bars=>{
+  const b=num(bars);if(isNaN(b))return "";
+  if(b<3)return "Too short to count";
+  if(b<=10)return "Ledge (3-10 bars)";
+  if(b<21)return "No-man's land (11-21 bars)";
+  return "Trading range (21+ bars)";
+};
+const rangeCalc=t=>{
+  const hi=num(t.rangeHigh),lo=num(t.rangeLow);
+  if(isNaN(hi)||isNaN(lo)||hi<=lo)return null;
+  const h=hi-lo,k=isNaN(num(t.rangeEnvelope))?0.236:num(t.rangeEnvelope);
+  return {height:h,k,breakUp:hi+h*k,breakDown:lo-h*k,innerLow:lo+h*0.146,innerHigh:hi-h*0.146,mid:(hi+lo)/2,ledgeUp:hi+h,ledgeDown:lo-h};
+};
+/* Checks that depend on market state. Ross: hooks occur only in trends, a 1-2-3 inside a
+   range only after 21-29 bars, no oscillators inside congestion. Elder: pullback to value is
+   a trend strategy; he says oscillators work in ranges, which conflicts with Ross. */
+const marketWarnings=t=>{
+  const w=[],range=t.marketState==="Range / congestion",bars=num(t.congestionBars);
+  const ross=t.tradingSystem!=="Elder",elder=t.tradingSystem!=="Joe Ross";
+  const rh=t.rhType||"";
+  if(range&&ross&&rh.startsWith("Ross Hook"))w.push("Ross: hooks occur only in trending markets — a hook in a range isn't a valid hook.");
+  if(range&&ross&&rh.startsWith("1-2-3")&&!isNaN(bars)&&bars<21)w.push(`Ross takes a 1-2-3 inside a range only after 21-29 bars; this one has ${bars}.`);
+  if(range&&ross&&rh.startsWith("Ledge")&&!isNaN(bars)&&bars>10)w.push(`A ledge is 3-10 bars and Ross stops treating it as one past 10 (this has ${bars}).`);
+  if(range&&elder&&t.elderStrategy==="Pullback to value")w.push("Elder frames pullback-to-value as a strategy for a powerful trend, not a range.");
+  if(range&&ross&&t.oscUsed==="Yes")w.push("Ross avoids oscillators inside congestion, while Elder says they work in ranges — note which rule you followed.");
+  if(elder&&t.elderStrategy==="Pullback to value"){
+    if((t.marketState==="Trend up"&&t.direction==="Short")||(t.marketState==="Trend down"&&t.direction==="Long"))w.push("Pullback-to-value goes with the trend, but this trade is against the trend you marked.");
+    if(pvv(t)&&pvv(t)!=="In value zone")w.push("Pullback-to-value entry, but price isn't inside the value zone.");
+  }
+  return w;
+};
+const stratShort=x=>x==="False breakout + divergence"?"FB+DIV":x==="Pullback to value"?"PULLBACK":x==="Fade an extreme"?"FADE":"";
+const elderSetupLabel=t=>stratShort(t.elderStrategy)||impColor(dailyImp(t))||"--";
+/* ELDER-LOGIC-END */
 
 const CHECKS_ROSS=[
   {id:"c1",sec:"STRUCTURE",text:"Ross Hook clearly identified"},
@@ -163,9 +318,9 @@ const CHECKS_ELDER=[
   {id:"e2",sec:"SCREEN 2 — DAILY WAVE",text:"Daily oscillator (Stochastic/RSI) pulls against weekly tide"},
   {id:"e3",sec:"SCREEN 2 — DAILY WAVE",text:"Not trading against the weekly tide"},
   {id:"e4",sec:"SCREEN 3 — ENTRY",text:"Intraday breakout / trailing buy-stop or sell-stop set"},
-  {id:"e5",sec:"IMPULSE SYSTEM",text:"Entry direction not blocked by impulse system colour"},
-  {id:"e6",sec:"VALUE ZONE",text:"Entry inside the value zone between fast & slow EMA"},
-  {id:"e7",sec:"EXIT PLAN",text:"Divergence (RSI/MACD) checked as early exit warning"},
+  {id:"e5",sec:"IMPULSE SYSTEM",text:"Neither the weekly NOR the daily impulse vetoes this direction"},
+  {id:"e6",sec:"VALUE ZONE",text:"Price vs value fits the strategy (inside the zone for pullbacks; away from it for reversals)"},
+  {id:"e7",sec:"EXIT PLAN",text:"If a divergence is the trigger, the mandatory tests pass (including the zero-line crossing)"},
   {id:"e16",sec:"RISK",text:"R:R ≥ 1:2"},
   {id:"e17",sec:"RISK",text:"Position size ≤ 2% risk (2% Rule)"},
   {id:"e18",sec:"RISK",text:"No major news within 30 min"},
@@ -179,7 +334,11 @@ const BLANK={date:today(),pair:"",session:"London",timeframe:"H1",direction:"Lon
   rhType:"Ross Hook Long",entryType:"Standard Breakout",pivotWidth:"Normal",attempt:"1st",
   point1:"",point2:"",point3:"",hookPrice:"",
   macdSlope:"Flat",ema13:"Flat",forceIndex:"Below 0",oscType:"Stochastic",oscReading:"",pullback:"No",
-  valueZone:"In Value Zone",impulseSystem:"Blue (neutral)",divergence:"None",
+  elderStrategy:"",weeklyImpulse:"",dailyImpulse:"",priceVsValue:"",falseBreakout:"",perfection:"",
+  fbLevel:"",fbExtreme:"",closedInside:"",
+  divIndicator:"MACD-Histogram",divP1:"",divP2:"",divH1:"",divH2:"",divZeroCross:"",divBars:"",
+  marketState:"",congestionBars:"",rangeHigh:"",rangeLow:"",rangeEnvelope:"0.236",oscUsed:"",
+  entryQualityMax:"5",impulseVeto:"",
   htf:"Bullish",tripleScreen:"2",entryQuality:"3",volatility:"Normal",newsImpact:"None",rules:"Yes",
   positionSize:"",
   entry:"",sl:"",tp:"",exitPrice:"",exitReason:"",result:"",pnl:"",rr:"",overnightFin:"",
@@ -645,7 +804,7 @@ function Dashboard({trades,mood,saveMood,goals,mTrades,todayLI,deposits}){
                   <td><SysBadge sys={t.tradingSystem}/></td>
                   <td style={{color:"#555",fontSize:9}}>{(t.session||"").slice(0,3).toUpperCase()}</td>
                   <td><span className={t.direction==="Long"?"long":"short"}>{(t.direction||"").toUpperCase()}</span></td>
-                  <td style={{fontSize:9,color:"#ff8c00"}}>{t.tradingSystem==="Elder"?(t.impulseSystem||"").split(" ")[0]:(t.rhType||"").replace(" Long","↑").replace(" Short","↓")}</td>
+                  <td style={{fontSize:9,color:"#ff8c00"}}>{t.tradingSystem==="Elder"?elderSetupLabel(t):(t.rhType||"").replace(" Long","↑").replace(" Short","↓")}</td>
                   <td><Badge type={t.entryType}/></td>
                   <td style={{color:t.tripleScreen==="3"?"#00cc44":t.tripleScreen==="2"?"#ffaa33":"#cc2200"}}>{t.tripleScreen||"--"}/3</td>
                   <td style={{color:t.rr&&+t.rr>=2?"#00cc44":t.rr&&+t.rr>0?"#ffaa33":"#888"}}>{t.rr?t.rr+"x":"--"}</td>
@@ -732,28 +891,41 @@ function TradeLog({trades,saveTrades,showToast}){
   const showElder=sysVal==="Elder"||sysVal==="Hybrid";
   const autoRR=()=>{const e=+form.entry,s=+form.sl,t=+form.tp;if(e&&s&&t)return(Math.abs(t-e)/Math.abs(e-s)).toFixed(2);return"";};
   const computedForm={...form,rr:autoRR()||form.rr};
-  const QF=qfFor(computedForm);
-  const qScore=autoQ(computedForm),qColor=qScore>=4?"#00cc44":qScore>=3?"#ffaa33":"#cc2200";
-  const qLabel=qScore===5?"EXCELLENT — FULL SIZE":qScore===4?"GOOD — STANDARD SIZE":qScore===3?"MARGINAL — HALF SIZE OR SKIP":qScore===2?"WEAK — SKIP":qScore<=1?"INVALID — DO NOT TRADE":"";
+  const info=scoreInfo(computedForm);
+  const qScore=info.score,qColor=scoreTone(info),qLabel=info.label;
+  const dchk=divCheck(computedForm);
+  const inRange=form.marketState==="Range / congestion";
+  const rcalc=rangeCalc(form),rclass=rangeClass(form.congestionBars);
+  const fp=v=>String(+(+v).toFixed(5));
+  const Sel=(k,opts)=>(<select value={form[k]||""} onChange={e=>F(k,e.target.value)}><option value="">--</option>{opts.map(o=><option key={o}>{o}</option>)}</select>);
 
   /* Live warnings — evaluated against the form as it stands right now, before
      save, so a missing stop or thin R:R is caught while you're still setting
      the trade up rather than only surfacing afterward in Dashboard alerts. */
   const liveWarnings=(()=>{
     const w=[];
+    if(sysVal!=="Joe Ross"&&elderBlocked(form))w.push(`IMPULSE VETO: ${form.direction==="Long"?"buying":"shorting"} is not permitted — ${vetoReason(form)}.`);
     if(form.entry&&!form.sl)w.push("No protective stop set.");
     if(!form.positionSize)w.push("Position size not set.");
     const rr=autoRR();
     if(rr&&+rr<2)w.push(`R:R is ${rr}x — below the 1:2 minimum.`);
     if(sysVal!=="Elder"&&form.pivotWidth==="Wide"&&rr&&+rr<2)w.push("Wide pivot combined with R:R < 2 — higher-risk combination.");
-    if(sysVal!=="Joe Ross"&&elderBlocked(form))w.push(`${form.direction} entry against the ${(form.impulseSystem||"").split(" ")[0]} impulse bar.`);
     if(form.newsImpact==="Red"||form.newsImpact==="Orange")w.push(`${form.newsImpact} news impact — confirm this is intentional.`);
     if(form.emoPre==="FOMO"||form.emoPre==="Revenge")w.push(`Entering in a ${form.emoPre} state.`);
     if(sysVal==="Hybrid"&&!form.entryThesis.trim())w.push("Hybrid trade with no entry thesis recorded yet.");
     if(sysVal!=="Elder"&&(!form.rhType||form.rhType==="None"))w.push("No Ross structure selected.");
     if(form.tripleScreen==="1")w.push("Only 1 Elder screen aligned.");
     if(form.rules==="No")w.push("Rules marked as broken.");
-    if(qScore<=2)w.push(`Entry quality is only ${qScore}/5.`);
+    if(info.kind==="draft"&&info.score<=2&&!info.veto)w.push(`Entry quality is only ${qScore}/5.`);
+    if(info.kind==="apgar"&&!info.incomplete&&!info.pass&&!info.veto)w.push(`Trade Apgar ${qScore}/10 — ${info.label.toLowerCase()}.`);
+    if(sysVal==="Elder"&&!form.elderStrategy)w.push("No Elder strategy chosen, so it is scored as a pullback.");
+    if(form.elderStrategy==="False breakout + divergence"){
+      if(form.falseBreakout==="In place"&&form.closedInside!=="Yes")w.push("False breakout marked in place, but no bar is recorded as closing back inside the level.");
+      if(!dchk.anyFilled)w.push("No divergence evidence recorded yet.");
+      else if(!dchk.valid)w.push("Divergence tests not all passed: "+dchk.mand.filter(m=>m.ok!==true).map(m=>m.label.toLowerCase()).join("; ")+".");
+    }
+    if(form.elderStrategy==="Fade an extreme"&&dchk.anyFilled&&!dchk.valid)w.push("A divergence was entered but fails the mandatory tests.");
+    marketWarnings(form).forEach(x=>w.push(x));
     return w;
   })();
 
@@ -770,7 +942,7 @@ function TradeLog({trades,saveTrades,showToast}){
       headers.forEach((h,i)=>{obj[h]=vals[i]??""});
       if(!obj.pair?.trim())return null;
       const merged={...BLANK,...obj,id:Date.now()+Math.random(),outcome:getOut(obj.result)};
-      merged.entryQuality=String(autoQ(merged));
+      {const si=scoreInfo(merged);merged.entryQuality=String(si.score);merged.entryQualityMax=String(si.max);}
       return merged;
     }).filter(Boolean);
     if(!imported.length){showToast("NO VALID ROWS");e.target.value="";return;}
@@ -782,7 +954,7 @@ function TradeLog({trades,saveTrades,showToast}){
   const handleSave=async()=>{
     if(!form.pair.trim()){showToast("ENTER PAIR");return;}
     if(sysVal==="Hybrid"&&!form.entryThesis.trim()){showToast("HYBRID REQUIRES AN ENTRY THESIS");return;}
-    const t={...form,pair:form.pair.toUpperCase(),id:editId||(Date.now()+Math.random()),outcome:getOut(form.result),rr:autoRR()||form.rr,entryQuality:String(qScore)};
+    const t={...form,pair:form.pair.toUpperCase(),id:editId||(Date.now()+Math.random()),outcome:getOut(form.result),rr:autoRR()||form.rr,entryQuality:String(qScore),entryQualityMax:String(info.max),impulseVeto:(sysVal!=="Joe Ross"&&elderBlocked(form))?"Yes":"No"};
     await saveTrades(editId?trades.map(x=>x.id===editId?t:x):[t,...trades]);
     setForm(BLANK);setOpen(false);setEditId(null);showToast(editId?"UPDATED":"SAVED");
     setOpenMonths(prev=>new Set(prev).add(monthKey(t.date)));
@@ -831,6 +1003,30 @@ function TradeLog({trades,saveTrades,showToast}){
             <div><label className="fl">HTF BIAS</label><select value={form.htf} onChange={e=>F("htf",e.target.value)}><option>Bullish</option><option>Bearish</option><option>Neutral</option></select></div>
           </div>
 
+          <div className="sec">MARKET STATE — set this first; it decides which strategies fit</div>
+          <div style={{display:"flex",gap:4,marginBottom:8,flexWrap:"wrap"}}>
+            {MARKET_STATES.map(m=>(<button key={m} className={"esel"+(form.marketState===m?" on":"")} onClick={()=>F("marketState",form.marketState===m?"":m)}>{m.toUpperCase()}</button>))}
+          </div>
+          {inRange&&(<>
+            <div className="frow">
+              <div><label className="fl">BARS IN CONGESTION</label><input type="number" min="0" value={form.congestionBars} onChange={e=>F("congestionBars",e.target.value)}/></div>
+              <div><label className="fl">RANGE HIGH</label><input type="number" step="any" value={form.rangeHigh} onChange={e=>F("rangeHigh",e.target.value)}/></div>
+              <div><label className="fl">RANGE LOW</label><input type="number" step="any" value={form.rangeLow} onChange={e=>F("rangeLow",e.target.value)}/></div>
+              <div><label className="fl">ENVELOPE (× RANGE HEIGHT)</label><select value={form.rangeEnvelope} onChange={e=>F("rangeEnvelope",e.target.value)}><option value="0.236">0.236</option><option value="0.146">0.146</option></select></div>
+              <div><label className="fl">OSCILLATOR USED ON THIS TRADE?</label>{Sel("oscUsed",["Yes","No"])}</div>
+            </div>
+            {(rclass||rcalc)&&(
+              <div style={{padding:"8px 10px",background:"#080808",border:"1px solid #1a1a1a",marginBottom:8,fontSize:10,lineHeight:1.7,color:"#888"}}>
+                <div style={{color:"#ff8c00",fontSize:9,letterSpacing:1}}>RANGE LEVELS (Ross) — {rclass||"enter the bar count to classify it"}</div>
+                {rcalc?(<>
+                  <div>Breakout: a close above <b style={{color:"#ddd"}}>{fp(rcalc.breakUp)}</b> or below <b style={{color:"#ddd"}}>{fp(rcalc.breakDown)}</b></div>
+                  <div>Inner envelope (bounce zone): <b style={{color:"#ddd"}}>{fp(rcalc.innerLow)}</b> to <b style={{color:"#ddd"}}>{fp(rcalc.innerHigh)}</b> · first target, the middle: <b style={{color:"#ddd"}}>{fp(rcalc.mid)}</b></div>
+                  {rclass.startsWith("Ledge")&&<div>Ledge: long trigger above {fp(form.rangeHigh)}, target {fp(rcalc.ledgeUp)} · short below {fp(form.rangeLow)}, target {fp(rcalc.ledgeDown)}</div>}
+                </>):<div>Enter the range high and low to calculate the envelope levels.</div>}
+              </div>
+            )}
+          </>)}
+
           {showRoss&&(<>
             <div className="sec">ROSS STRUCTURE{sysVal==="Hybrid"?" (required for Hybrid)":""}</div>
             <div className="frow">
@@ -850,6 +1046,12 @@ function TradeLog({trades,saveTrades,showToast}){
           </>)}
 
           {showElder&&(<>
+            <div className="sec">ELDER STRATEGY — which setup is this?{sysVal==="Hybrid"?" (optional for Hybrid)":""}</div>
+            <div style={{display:"flex",gap:4,marginBottom:6,flexWrap:"wrap"}}>
+              {ELDER_STRATS.map(st=>(<button key={st} className={"esel"+(form.elderStrategy===st?" on":"")} onClick={()=>F("elderStrategy",form.elderStrategy===st?"":st)}>{st.toUpperCase()}</button>))}
+            </div>
+            {form.elderStrategy&&<div style={{fontSize:9,color:"#666",marginBottom:8,lineHeight:1.5}}>{STRAT_HINTS[form.elderStrategy]}</div>}
+
             <div className="sec">ELDER SCREEN 1 — WEEKLY TIDE{sysVal==="Hybrid"?" (required for Hybrid)":""}</div>
             <div className="frow">
               <div><label className="fl">MACD-HISTOGRAM SLOPE</label><select value={form.macdSlope} onChange={e=>F("macdSlope",e.target.value)}>{MACD_SLOPE.map(o=><option key={o}>{o}</option>)}</select></div>
@@ -862,12 +1064,53 @@ function TradeLog({trades,saveTrades,showToast}){
               <div><label className="fl">READING</label><input value={form.oscReading} onChange={e=>F("oscReading",e.target.value)} placeholder="e.g. 18 oversold"/></div>
               <div><label className="fl">PULLBACK AGAINST TREND?</label><select value={form.pullback} onChange={e=>F("pullback",e.target.value)}>{PULLBACK.map(o=><option key={o}>{o}</option>)}</select></div>
             </div>
-            <div className="sec">SCREEN 3 — ENTRY / EXIT</div>
+            <div className="sec">SCREEN 3 — IMPULSE (WEEKLY AND DAILY) &amp; PRICE VS VALUE</div>
             <div className="frow">
-              <div><label className="fl">VALUE ZONE</label><select value={form.valueZone} onChange={e=>F("valueZone",e.target.value)}>{VALUE_ZONE.map(o=><option key={o}>{o}</option>)}</select></div>
-              <div><label className="fl">IMPULSE SYSTEM</label><select value={form.impulseSystem} onChange={e=>F("impulseSystem",e.target.value)}>{IMPULSE.map(o=><option key={o}>{o}</option>)}</select></div>
-              <div><label className="fl">DIVERGENCE (EXIT WARNING)</label><select value={form.divergence} onChange={e=>F("divergence",e.target.value)}>{DIVERGENCE.map(o=><option key={o}>{o}</option>)}</select></div>
+              <div><label className="fl">WEEKLY IMPULSE</label>{Sel("weeklyImpulse",IMPULSE_OPTS)}</div>
+              <div><label className="fl">DAILY IMPULSE</label>{Sel("dailyImpulse",IMPULSE_OPTS)}</div>
+              <div><label className="fl">DAILY PRICE VS VALUE</label>{Sel("priceVsValue",PRICE_VS_VALUE)}</div>
             </div>
+            {elderBlocked(computedForm)&&(
+              <div style={{padding:"8px 10px",background:"#2a0000",border:"1px solid #660000",marginBottom:8,fontSize:10,color:"#ff6655",fontWeight:"bold"}}>
+                IMPULSE VETO — {form.direction==="Long"?"buying":"shorting"} is not permitted: {vetoReason(computedForm)}. Elder forbids new {form.direction==="Long"?"buys while either chart is red":"shorts while either chart is green"}.
+              </div>
+            )}
+
+            {(form.elderStrategy==="False breakout + divergence"||form.elderStrategy==="Fade an extreme")&&(<>
+              <div className="sec">DIVERGENCE EVIDENCE — the mandatory tests must pass; the quality tests are only ideals</div>
+              <div className="frow">
+                <div><label className="fl">INDICATOR</label><select value={form.divIndicator} onChange={e=>F("divIndicator",e.target.value)}>{DIV_INDICATORS.map(o=><option key={o}>{o}</option>)}</select></div>
+                <div><label className="fl">PRICE EXTREME 1</label><input type="number" step="any" value={form.divP1} onChange={e=>F("divP1",e.target.value)}/></div>
+                <div><label className="fl">PRICE EXTREME 2</label><input type="number" step="any" value={form.divP2} onChange={e=>F("divP2",e.target.value)}/></div>
+                <div><label className="fl">HISTOGRAM EXTREME 1</label><input type="number" step="any" value={form.divH1} onChange={e=>F("divH1",e.target.value)}/></div>
+                <div><label className="fl">HISTOGRAM EXTREME 2</label><input type="number" step="any" value={form.divH2} onChange={e=>F("divH2",e.target.value)}/></div>
+                <div><label className="fl">BARS BETWEEN EXTREMES</label><input type="number" min="0" value={form.divBars} onChange={e=>F("divBars",e.target.value)}/></div>
+                <div><label className="fl">ZERO LINE CROSSED BETWEEN?</label>{Sel("divZeroCross",["Yes","No"])}</div>
+              </div>
+              {form.elderStrategy==="False breakout + divergence"&&(
+                <div className="frow">
+                  <div><label className="fl">LEVEL THAT WAS BROKEN</label><input type="number" step="any" value={form.fbLevel} onChange={e=>F("fbLevel",e.target.value)}/></div>
+                  <div><label className="fl">EXTREME OF THE FALSE BREAKOUT (stop reference)</label><input type="number" step="any" value={form.fbExtreme} onChange={e=>F("fbExtreme",e.target.value)}/></div>
+                  <div><label className="fl">BAR CLOSED BACK INSIDE?</label>{Sel("closedInside",["Yes","No"])}</div>
+                </div>
+              )}
+              <div style={{padding:"6px 10px",background:"#080808",border:"1px solid #1a1a1a",marginBottom:8,fontSize:10,lineHeight:1.6}}>
+                {dchk.mand.map((m,i)=>(<div key={i} style={{color:m.ok===true?"#00cc44":m.ok===false?"#cc2200":"#555"}}>{m.ok===true?"✓":m.ok===false?"✗":"–"} {m.label}</div>))}
+                <div style={{borderTop:"1px solid #1a1a1a",marginTop:4,paddingTop:4}}>
+                  {dchk.qual.map((q,i)=>(<div key={i} style={{color:q.ok===true?"#88aa88":"#555"}}>{q.ok===true?"✓":q.ok===false?"·":"–"} {q.label} <span style={{color:"#444"}}>(ideal, not required)</span></div>))}
+                </div>
+                {form.divIndicator!=="MACD-Histogram"&&<div style={{color:"#ffaa33",marginTop:4}}>The zero-line and half-depth tests are written for MACD-Histogram; treat them as a guide for other indicators.</div>}
+              </div>
+            </>)}
+
+            {form.elderStrategy==="False breakout + divergence"&&(<>
+              <div className="sec">TRADE APGAR INPUTS</div>
+              <div className="frow">
+                <div><label className="fl">FALSE BREAKOUT</label>{Sel("falseBreakout",FB_OPTS)}</div>
+                <div><label className="fl">PERFECTION (clean pattern on...)</label>{Sel("perfection",PERF_OPTS)}</div>
+              </div>
+              <div style={{fontSize:9,color:"#555",marginBottom:8}}>A blue bar that doesn't follow the opposite colour isn't in Elder's table; it scores 1 here as my assumption.</div>
+            </>)}
           </>)}
 
           <div className="sec">TRIPLE SCREEN ALIGNMENT</div>
@@ -875,10 +1118,18 @@ function TradeLog({trades,saveTrades,showToast}){
             <div><label className="fl">SCREENS ALIGNED</label><select value={form.tripleScreen} onChange={e=>F("tripleScreen",e.target.value)}><option value="1">1</option><option value="2">2</option><option value="3">3</option></select></div>
           </div>
 
-          <div className="sec">ENTRY QUALITY — AUTO-SCORED ({sysVal.toUpperCase()} CRITERIA)</div>
+          <div className="sec">{info.title}</div>
           <div style={{marginBottom:10}}>
-            {QF.map((qf,i)=>{const ok=qf.auto(computedForm);return(<div key={i} style={{display:"flex",alignItems:"center",gap:8,padding:"4px 0",borderBottom:"1px solid #0f0f0f"}}><div style={{width:11,height:11,background:ok?"#ff8c00":"#111",border:"1px solid "+(ok?"#ff8c00":"#333"),flexShrink:0}}/><span style={{fontSize:9,color:ok?"#ff8c00":"#444",flex:1}}>{qf.text}</span></div>);})}
-            <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",padding:"8px 0 4px"}}><span style={{fontSize:11,fontWeight:"bold",color:qColor}}>{qScore}/5 — {qLabel}</span><div style={{width:80,height:4,background:"#111"}}><div style={{width:(qScore/5*100)+"%",height:4,background:qColor}}/></div></div>
+            {info.items.map((it,i)=>{const on=it.pts>0;return(
+              <div key={i} style={{display:"flex",alignItems:"center",gap:8,padding:"4px 0",borderBottom:"1px solid #0f0f0f"}}>
+                <div style={{width:11,height:11,background:on?"#ff8c00":"#111",border:"1px solid "+(on?"#ff8c00":"#333"),flexShrink:0}}/>
+                <span style={{fontSize:9,color:on?"#ff8c00":"#444",flex:1}}>{it.text}</span>
+                {info.kind==="apgar"&&<span style={{fontSize:9,color:it.pts===null?"#555":it.pts===0?"#cc2200":"#888"}}>{it.pts===null?"–":it.pts}/{it.max}</span>}
+              </div>);})}
+            <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",padding:"8px 0 4px"}}>
+              <span style={{fontSize:11,fontWeight:"bold",color:qColor}}>{qScore}/{info.max} — {qLabel}</span>
+              <div style={{width:80,height:4,background:"#111"}}><div style={{width:(qScore/info.max*100)+"%",height:4,background:qColor}}/></div>
+            </div>
           </div>
 
           {liveWarnings.length>0&&(
@@ -962,8 +1213,8 @@ function TradeLog({trades,saveTrades,showToast}){
                   </div>
                   {isOpen&&(
                     <div style={{overflowX:"auto"}}>
-                      <table><thead><tr>{["#","DATE","PAIR","SYS","TF","DIR","SETUP","ENTRY","Q/5","3SCR","R:R","RESULT","P&L","OVN FIN","NET P&L","EXIT REASON","VOL","NEWS","RULES","TAGS","4H","D1","POST",""].map(h=><th key={h}>{h}</th>)}</tr></thead>
-                        <tbody>{arr.map((t,i)=>{const net=netD(t);const isSel=t.id===selId;return(
+                      <table><thead><tr>{["#","DATE","PAIR","SYS","TF","DIR","SETUP","ENTRY","SCORE","3SCR","R:R","RESULT","P&L","OVN FIN","NET P&L","EXIT REASON","VOL","NEWS","RULES","TAGS","4H","D1","POST",""].map(h=><th key={h}>{h}</th>)}</tr></thead>
+                        <tbody>{arr.map((t,i)=>{const net=netD(t);const isSel=t.id===selId;const si=scoreInfo(t);return(
                           <tr key={t.id} ref={el=>{rowRefs.current[t.id]=el;}} onClick={()=>setSelId(t.id)}
                             style={isSel?{background:"#1a0f00",outline:"1px solid #ff8c00",outlineOffset:"-1px",cursor:"pointer"}:{cursor:"pointer"}}>
                             <td style={{color:isSel?"#ff8c00":"#333"}}>{isSel?"▸":arr.length-i}</td><td style={{color:"#555"}}>{t.date}</td>
@@ -971,9 +1222,9 @@ function TradeLog({trades,saveTrades,showToast}){
                             <td><SysBadge sys={t.tradingSystem}/></td>
                             <td style={{color:"#444"}}>{t.timeframe}</td>
                             <td><span className={t.direction==="Long"?"long":"short"}>{(t.direction||"").toUpperCase()}</span></td>
-                            <td style={{fontSize:9,color:"#ff8c00"}}>{t.tradingSystem==="Elder"?(t.impulseSystem||"").split(" ")[0]:(t.rhType||"").replace(" Long","↑").replace(" Short","↓")}</td>
+                            <td style={{fontSize:9,color:"#ff8c00"}}>{t.tradingSystem==="Elder"?elderSetupLabel(t):(t.rhType||"").replace(" Long","↑").replace(" Short","↓")}</td>
                             <td><Badge type={t.entryType}/></td>
-                            <td style={{color:autoQ(t)>=4?"#00cc44":autoQ(t)>=3?"#ffaa33":"#cc2200"}}>{autoQ(t)}</td>
+                            <td style={{color:scoreTone(si)}}>{si.score}/{si.max}</td>
                             <td style={{color:t.tripleScreen==="3"?"#00cc44":t.tripleScreen==="2"?"#ffaa33":"#cc2200"}}>{t.tripleScreen||"--"}/3</td>
                             <td style={{color:t.rr&&+t.rr>=2?"#00cc44":t.rr&&+t.rr>0?"#ffaa33":"#888"}}>{t.rr?t.rr+"x":"--"}</td>
                             <td><span className={t.outcome}>{f2(+t.result||0)}R</span></td>
@@ -1116,7 +1367,7 @@ function Analytics({trades, deposits}){
         <Kpi l="PROFIT FACTOR" v={profitFactor(trades)===Infinity?"∞":profitFactor(trades).toFixed(2)} c={profitFactor(trades)>=1.5?"#00cc44":profitFactor(trades)>=1?"#ffaa33":"#cc2200"}/>
         <Kpi l="MAX DRAWDOWN" v={f2(maxDD(trades))+"R"} c="#cc2200"/>
       </div><div className="panel" style={{marginBottom:1}}><div className="ph">BY SESSION</div><BT rows={mkBD(SESSIONS,t=>t.session)}/></div><div className="panel" style={{marginBottom:1}}><div className="ph">EQUITY CURVE</div><Sparkline trades={trades} deposits={deposits||[]}/></div><div className="panel"><div className="ph">MONTHLY</div><table><thead><tr>{["MONTH","N","WIN%","TOTAL R","NET P&L"].map(h=><th key={h}>{h}</th>)}</tr></thead><tbody>{Object.entries(monthMap).sort((a,b)=>b[0].localeCompare(a[0])).map(([m,d])=>(<tr key={m}><td style={{color:"#ff8c00",fontWeight:"bold"}}>{m}</td><td>{d.n}</td><td style={{color:d.n&&d.w/d.n>=.5?"#00cc44":"#cc2200"}}>{d.n?(d.w/d.n*100).toFixed(0)+"%":"--"}</td><td style={{color:d.r>=0?"#00cc44":"#cc2200"}}>{f2(d.r)}R</td><td style={{color:d.pnl>=0?"#00cc44":"#cc2200"}}>{d.pnl?fPnl(d.pnl):"--"}</td></tr>))}</tbody></table></div></div>)}
-      {tab==="system"&&(<div><div className="panel" style={{marginBottom:1}}><div className="ph">JOE ROSS vs ELDER</div><BT rows={bySystem}/></div><div className="g2" style={{marginBottom:1}}><div className="panel"><div className="ph">BY Rh TYPE (JOE ROSS)</div><BT rows={mkBD(RH_TYPES,t=>t.rhType).filter(r=>r.label!=="None")}/></div><div className="panel"><div className="ph">BY IMPULSE COLOUR (ELDER)</div><BT rows={mkBD(IMPULSE,t=>t.impulseSystem)}/></div></div><div className="panel"><div className="ph">BY PIVOT WIDTH (JOE ROSS)</div><BT rows={mkBD(PIVOT_W,t=>t.pivotWidth)} colorFn={l=>l==="Tight"?"#00cc44":l==="Wide"?"#cc2200":null}/></div></div>)}
+      {tab==="system"&&(<div><div className="panel" style={{marginBottom:1}}><div className="ph">JOE ROSS vs ELDER</div><BT rows={bySystem}/></div><div className="g2" style={{marginBottom:1}}><div className="panel"><div className="ph">BY ELDER STRATEGY</div><BT rows={mkBD(ELDER_STRATS,t=>t.elderStrategy)}/></div><div className="panel"><div className="ph">BY MARKET STATE</div><BT rows={mkBD(MARKET_STATES,t=>t.marketState)}/></div></div><div className="g2" style={{marginBottom:1}}><div className="panel"><div className="ph">BY Rh TYPE (JOE ROSS)</div><BT rows={mkBD(RH_TYPES,t=>t.rhType).filter(r=>r.label!=="None")}/></div><div className="panel"><div className="ph">BY DAILY IMPULSE COLOUR (ELDER / HYBRID)</div><BT rows={mkBD(["Green","Red","Blue"],t=>impColor(dailyImp(t)))}/></div></div><div className="panel"><div className="ph">BY PIVOT WIDTH (JOE ROSS)</div><BT rows={mkBD(PIVOT_W,t=>t.pivotWidth)} colorFn={l=>l==="Tight"?"#00cc44":l==="Wide"?"#cc2200":null}/></div></div>)}
       {tab==="heatmap"&&(<div><div className="panel" style={{marginBottom:1}}><div className="ph">DAY OF WEEK</div><div style={{display:"grid",gridTemplateColumns:"repeat(5,1fr)",gap:4}}>{DAYS.map((d,i)=>(<HeatCell key={d} label={d} arr={dayArr(i)}/>))}</div></div><div className="panel" style={{marginBottom:1}}><div className="ph">CALENDAR MONTH</div><div style={{display:"grid",gridTemplateColumns:"repeat(6,1fr)",gap:4}}>{MNTHS.map((m,i)=>(<HeatCell key={m} label={m} arr={mthArr(i)}/>))}</div></div><div className="panel" style={{marginBottom:1}}><div className="ph">BY YEAR</div>{!years.length?<div style={{color:"#333",fontSize:10}}>NO DATA</div>:<div style={{display:"grid",gridTemplateColumns:"repeat(auto-fill,minmax(120px,1fr))",gap:4}}>{years.map(y=>(<HeatCell key={y} label={y} arr={trades.filter(t=>t.date?.startsWith(y))}/>))}</div>}</div><div className="panel"><div className="ph">WEEKLY (LAST 12 WEEKS)</div>{!getWeeks().length?<div style={{color:"#333",fontSize:10}}>NO DATA</div>:<div style={{display:"grid",gridTemplateColumns:"repeat(auto-fill,minmax(80px,1fr))",gap:4}}>{getWeeks().map(([wk,arr])=>(<HeatCell key={wk} label={wk.slice(5)} arr={arr}/>))}</div>}</div></div>)}
       {tab==="rules"&&(<div><div className="g3" style={{marginBottom:1}}>{rulesData.map(g=>(<div key={g.label} className="panel"><div className="ph">{g.label}</div>{g.n===0?<div style={{color:"#333",fontSize:10}}>NO DATA</div>:<div><div style={{fontSize:28,fontWeight:"bold",color:g.color,marginBottom:4}}>{g.wr}%</div><div style={{fontSize:9,color:"#444"}}>WIN RATE</div><div style={{height:1,background:"#111",margin:"8px 0"}}/><div style={{fontSize:13,color:+g.r>=0?"#00cc44":"#cc2200"}}>{f2(g.r)}R</div><div style={{fontSize:9,color:"#444",marginTop:4}}>{g.n} TRADES</div></div>}</div>))}</div><div className="panel"><div className="ph">FULL BREAKDOWN</div><BT rows={rulesData.filter(r=>r.n>0)} colorFn={l=>l==="FOLLOWED"?"#00cc44":l==="BROKEN"?"#cc2200":"#ffaa33"}/></div></div>)}
       {tab==="exits"&&(<div className="panel"><div className="ph">BY EXIT REASON</div><div style={{fontSize:9,color:"#444",marginBottom:8}}>Which exit methods are producing your best realized R</div>{(()=>{const rows=mkBD(EXIT_REASONS,t=>t.exitReason);const unlogged=trades.filter(t=>!t.exitReason||!EXIT_REASONS.includes(t.exitReason));if(unlogged.length)rows.push({label:"(Not Logged)",n:unlogged.length,wr:unlogged.length?(unlogged.filter(t=>t.outcome==="win").length/unlogged.length*100).toFixed(0):null,r:totR(unlogged).toFixed(2)});return!rows.length?<div style={{color:"#333",fontSize:10,textAlign:"center",padding:14}}>NO EXIT REASONS LOGGED YET</div>:<BT rows={rows} colorFn={l=>l==="(Not Logged)"?"#444":null}/>;})()}</div>)}
