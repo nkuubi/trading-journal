@@ -387,6 +387,7 @@ const stackForEntryTf=tf=>tf==="M15"?WATCH_TIMEFRAME_SETS[2]:tf==="H4"||tf==="Da
 const stackEntryTf=stack=>({"4hr":"H4","1hr":"H1","15min":"M15"}[stackFrames(stack)[2]]||"H1");
 const watchCheckCadence=stack=>{const frame=stackFrames(stack)[1];return frame==="Daily"?{label:"NEXT DAY",interval:"24 hours"}:frame==="4hr"?{label:"IN 4 HOURS",interval:"4 hours"}:{label:"IN 1 HOUR",interval:"1 hour"};};
 const defaultWatchCheck=(stack,from=new Date())=>{const next=new Date(from),frame=stackFrames(stack)[1];if(frame==="Daily")next.setDate(next.getDate()+1);else next.setHours(next.getHours()+(frame==="4hr"?4:1));return new Date(next.getTime()-next.getTimezoneOffset()*60000).toISOString().slice(0,16);};
+const formatWatchCheck=value=>{if(!value)return"";const raw=String(value),date=new Date(raw.length===10?raw+"T00:00":raw);return Number.isNaN(date.getTime())?"":new Intl.DateTimeFormat(undefined,{weekday:"short",day:"2-digit",month:"short",hour:"2-digit",minute:"2-digit",hourCycle:"h23"}).format(date);};
 const WATCH_IMP=["Green","Blue","Red"];
 const WATCH_STOCH=["Below lower line","Inside lines","Above upper line"];
 const WATCH_STATUS=["Waiting","Armed","Triggered","Dead"];
@@ -1884,6 +1885,7 @@ const tradeFormFromRecord=t=>{
           <span style={{fontSize:15,fontWeight:"bold",color:"#f2a447"}}>{r.pair}</span>
           <span className="chip" style={{border:"1px solid "+chk.tone,color:chk.tone}}>{chk.state}</span>
           <span className="chip" style={{border:"1px solid #333",color:"#aaa"}}>{watchFrames(r).join(" → ")}</span>
+          {r.next&&<span className="chip" title="Exact next check time in your local timezone" style={{border:"1px solid #5b4a2e",color:"#ddb76f"}}>NEXT {formatWatchCheck(r.next)} LOCAL</span>}
           {due&&<span className="chip" style={{border:"1px solid #f2a447",color:"#f2a447"}}>CHECK DUE</span>}
           <span style={{marginLeft:"auto",display:"flex",gap:4,alignItems:"center"}}><label className="fl" style={{margin:0}}>STATUS</label><select value={r.status} onChange={e=>upd(r.id,"status",e.target.value)} style={{width:"auto"}}>{WATCH_STATUS.map(o=><option key={o}>{o}</option>)}</select></span>
           </div>
