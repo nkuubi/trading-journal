@@ -385,8 +385,22 @@ const watchFrames=r=>(r.timeframeSet||WATCH_TIMEFRAME_SETS[0]).split(" / ");
 const stackFrames=stack=>(WATCH_TIMEFRAME_SETS.includes(stack)?stack:WATCH_TIMEFRAME_SETS[1]).split(" / ");
 const stackForEntryTf=tf=>tf==="M15"?WATCH_TIMEFRAME_SETS[2]:tf==="H4"||tf==="Daily"?WATCH_TIMEFRAME_SETS[0]:WATCH_TIMEFRAME_SETS[1];
 const stackEntryTf=stack=>({"4hr":"H4","1hr":"H1","15min":"M15"}[stackFrames(stack)[2]]||"H1");
-const watchCheckCadence=stack=>{const frame=stackFrames(stack)[1];return frame==="Daily"?{label:"NEXT DAY",interval:"24 hours"}:frame==="4hr"?{label:"IN 4 HOURS",interval:"4 hours"}:{label:"IN 1 HOUR",interval:"1 hour"};};
-const defaultWatchCheck=(stack,from=new Date())=>{const next=new Date(from),frame=stackFrames(stack)[1];if(frame==="Daily")next.setDate(next.getDate()+1);else next.setHours(next.getHours()+(frame==="4hr"?4:1));return new Date(next.getTime()-next.getTimezoneOffset()*60000).toISOString().slice(0,16);};
+const watchCheckCadence=stack=>{const frame=stackFrames(stack)[1];return frame==="Daily"?{label:"NEXT DAILY OPEN",interval:"daily candle at 03:00"}:frame==="4hr"?{label:"NEXT 4HR OPEN",interval:"next 4-hour candle from the 03:00 anchor"}:{label:"NEXT 1HR OPEN",interval:"next hourly candle"};};
+const defaultWatchCheck=(stack,from=new Date())=>{
+  const frame=stackFrames(stack)[1];let next=new Date(from);
+  if(frame==="Daily"){
+    next.setHours(3,0,0,0);
+    if(next<=from)next.setDate(next.getDate()+1);
+  }else if(frame==="4hr"){
+    const anchor=new Date(from);anchor.setHours(3,0,0,0);
+    if(from<anchor)next=anchor;
+    else{const steps=Math.floor((from-anchor)/(4*60*60*1000))+1;next=new Date(anchor);next.setHours(3+steps*4,0,0,0);}
+  }else{
+    next.setMinutes(0,0,0);
+    if(next<=from)next.setHours(next.getHours()+1);
+  }
+  return new Date(next.getTime()-next.getTimezoneOffset()*60000).toISOString().slice(0,16);
+};
 const formatWatchCheck=value=>{if(!value)return"";const raw=String(value),date=new Date(raw.length===10?raw+"T00:00":raw);return Number.isNaN(date.getTime())?"":new Intl.DateTimeFormat(undefined,{weekday:"short",day:"2-digit",month:"short",hour:"2-digit",minute:"2-digit",hourCycle:"h23"}).format(date);};
 const WATCH_IMP=["Green","Blue","Red"];
 const WATCH_STOCH=["Below lower line","Inside lines","Above upper line"];
@@ -1862,7 +1876,7 @@ const tradeFormFromRecord=t=>{
       </div>
       <div className="panel">
       <div className="ph">WATCHLIST — FX PAIRS ONLY</div>
-      <div style={{fontSize:10,color:"#9aa7b4",marginBottom:8,lineHeight:1.5}}>Assign each pair to a three-screen stack: Weekly / Daily / 4hr, Daily / 4hr / 1hr, or 4hr / 1hr / 15min. The first screen sets direction; the second tracks impulse and Stochastic; the third is the entry timeframe. Next check defaults: Weekly / Daily / 4hr → next day; Daily / 4hr / 1hr → 4 hours; 4hr / 1hr / 15min → 1 hour.</div>
+      <div style={{fontSize:10,color:"#9aa7b4",marginBottom:8,lineHeight:1.5}}>Assign each pair to a three-screen stack: Weekly / Daily / 4hr, Daily / 4hr / 1hr, or 4hr / 1hr / 15min. The first screen sets direction; the second tracks impulse and Stochastic; the third is the entry timeframe. Candle starts use local time: Daily at 03:00; 4hr at 03:00, 07:00, 11:00, 15:00, 19:00 and 23:00; 1hr on the hour.</div>
       <div className="frow">
       <div><label className="fl">ADD A PAIR</label><input value={newPair} onChange={e=>setNewPair(e.target.value)} onKeyDown={e=>e.key==="Enter"&&add()} placeholder="EURUSD"/></div>
       <div><label className="fl">ACCOUNT EQUITY ($) — FROM YOUR BROKER APP</label><input type="number" step="any" value={watch.equity||""} onChange={e=>saveWatch({...watch,equity:e.target.value})} placeholder={journalBalance>0?"blank = journal balance $"+journalBalance.toFixed(2):"enter your equity"}/></div>
@@ -1900,7 +1914,7 @@ const tradeFormFromRecord=t=>{
           <div><label className="fl">TRIGGER</label><input type="number" step="any" value={r.trigger} onChange={e=>upd(r.id,"trigger",e.target.value)}/></div>
           <div><label className="fl">STOP</label><input type="number" step="any" value={r.stop} onChange={e=>upd(r.id,"stop",e.target.value)}/></div>
           <div><label className="fl">TARGET ({watchFrames(r)[0].toUpperCase()} CHART)</label><input type="number" step="any" value={r.target} onChange={e=>upd(r.id,"target",e.target.value)}/></div>
-          <div><label className="fl">NEXT CHECK · {cadence.label}</label><input type="datetime-local" value={r.next?(String(r.next).length===10?r.next+"T00:00":r.next):""} onChange={e=>upd(r.id,"next",e.target.value)} title={"Suggested review is "+cadence.interval+" after adding the pair; adjust the date or time if needed."}/></div>
+          <div><label className="fl">NEXT CHECK · {cadence.label}</label><input type="datetime-local" value={r.next?(String(r.next).length===10?r.next+"T00:00":r.next):""} onChange={e=>upd(r.id,"next",e.target.value)} title={"Preset to "+cadence.interval+" in local time; adjust if needed."}/></div>
           </div>
           {(plan.rr!==null||size)&&(
             <div style={{fontSize:10,color:"#888",marginBottom:8,lineHeight:1.6}}>
