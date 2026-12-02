@@ -1818,7 +1818,7 @@ const tradeFormFromRecord=t=>{
     );
   }
 
-  /* WATCHLIST — one card per pair. Statuses: Waiting -> Armed -> Triggered, or Dead. The rule check is computed
+  /* WATCHLIST — one card per pair per timeframe stack. Statuses: Waiting -> Armed -> Triggered, or Dead. The rule check is computed
    *   from the screens and shown next to the status you set, so a pair marked Armed that the rules say isn't gets flagged. */
   function Watchlist({watch,saveWatch,journalBalance,onOpenTrade,showToast}){
     const rows=watch.rows||[];
@@ -1830,7 +1830,7 @@ const tradeFormFromRecord=t=>{
     const add=()=>{
       const pair=newPair.toUpperCase().replace(/[^A-Z]/g,"");
       if(!pair){showToast("ENTER A PAIR");return;}
-      if(rows.some(r=>r.pair===pair)){showToast("ALREADY ON THE LIST");return;}
+      if(rows.some(r=>(r.timeframeSet||WATCH_TIMEFRAME_SETS[0])===activeStack&&String(r.pair||"").toUpperCase()===pair)){showToast("ALREADY IN THIS STACK");return;}
       saveWatch({...watch,rows:[...rows,{id:Date.now()+Math.random(),pair,timeframeSet:activeStack,side:"",wImp:"",dImp:"",stoch:"",status:"Waiting",trigger:"",stop:"",target:"",next:"",notes:""}]});
       setNewPair("");
     };
