@@ -23,7 +23,7 @@ const expectancy=ts=>{const w=ts.filter(t=>t.outcome==="win"),l=ts.filter(t=>t.o
 const profitFactor=ts=>{const w=totR(ts.filter(t=>t.outcome==="win")),l=Math.abs(totR(ts.filter(t=>t.outcome==="loss")));if(l===0)return w>0?Infinity:0;return w/l;};
 const monthKey=d=>(d||"").slice(0,7)||"UNDATED";
 const monthLabel=k=>{if(k==="UNDATED")return"UNDATED";const[y,m]=k.split("-");const MN=["JAN","FEB","MAR","APR","MAY","JUN","JUL","AUG","SEP","OCT","NOV","DEC"];return MN[+m-1]+" "+y;};
-const ALL_FIELDS=["date","closedDate","pair","session","timeframe","watchTimeframes","direction","tradingSystem","entryThesis","wouldTakeRossAlone","wouldTakeElderAlone","rhType","entryType","pivotWidth","attempt","point1","point2","point3","hookPrice","macdSlope","ema13","forceIndex","oscType","oscReading","oscExtreme","pullback","valueZone","impulseSystem","divergence","elderStrategy","weeklyImpulse","dailyImpulse","priceVsValue","falseBreakout","perfection","fbLevel","fbExtreme","closedInside","divIndicator","divP1","divP2","divH1","divH2","divZeroCross","divBars","marketState","congestionBars","rangeHigh","rangeLow","rangeEnvelope","oscUsed","entryQualityMax","impulseVeto","htf","tripleScreen","entryQuality","volatility","newsImpact","rules","positionSize","entry","sl","tp","exitPrice","exitReason","stopHandling","result","pnl","rr","overnightFin","lifeIndexTotal","readiness","readinessNote","emoPre","emoPost","tags","chartWeekly","chartDaily","chartUrl","chartPost","notes"];
+const ALL_FIELDS=["date","closedDate","pair","session","timeframe","watchTimeframes","direction","tradingSystem","entryThesis","wouldTakeRossAlone","wouldTakeElderAlone","rhType","entryType","pivotWidth","attempt","point1","point2","point3","hookPrice","macdSlope","ema13","forceIndex","oscType","oscReading","oscExtreme","pullback","valueZone","impulseSystem","divergence","elderStrategy","weeklyImpulse","dailyImpulse","priceVsValue","falseBreakout","perfection","fbLevel","fbExtreme","closedInside","divIndicator","divP1","divP2","divH1","divH2","divZeroCross","divBars","marketState","congestionBars","rangeHigh","rangeLow","rangeEnvelope","oscUsed","entryQualityMax","impulseVeto","htf","tripleScreen","entryQuality","volatility","newsImpact","rules","positionSize","entry","sl","tp","exitPrice","exitReason","stopHandling","result","pnl","rr","overnightFin","lifeIndexTotal","readiness","readinessNote","emoPre","emoPost","tags","chartHigher","chartIntermediate","chartEntry","chartExit","chartWeekly","chartDaily","chartUrl","chartPost","notes"];
 /* Exit reasons, grouped the way the exit is decided. Elder's journal lists eight exit tactics:
  *   target, stop, value zone, envelope, "going nowhere", "starting to turn", plus two negative
  *   exits, "couldn't stand the pain" and "recognising a junk trade after I entered" (Ch. 59, Sec. D).
@@ -111,7 +111,6 @@ async function sv(k,v){
 
 const DEF_ACCS=["PROP FIRM","DEMO"];
 const SESSIONS=["London","New York","Asian","Overlap"];
-const TFS=["M5","M15","H1","H4","Daily"];
 const SYSTEMS=["Joe Ross","Elder","Hybrid"];
 const RH_TYPES=["None","Ross Hook Long","Ross Hook Short","1-2-3 Bottom","1-2-3 Top","Ledge Long","Ledge Short","Congestion Long","Congestion Short"];
 const ENTRY_T=["Standard Breakout","TTE (Trader's Trick)","Pullback Re-entry"];
@@ -383,6 +382,9 @@ const wholeUnits=u=>Math.floor(+(+u).toFixed(6));
 const WATCH_SIDES=["Long only","Short only","Stand aside"];
 const WATCH_TIMEFRAME_SETS=["Weekly / Daily / 4hr","Daily / 4hr / 1hr","4hr / 1hr / 15min"];
 const watchFrames=r=>(r.timeframeSet||WATCH_TIMEFRAME_SETS[0]).split(" / ");
+const stackFrames=stack=>(WATCH_TIMEFRAME_SETS.includes(stack)?stack:WATCH_TIMEFRAME_SETS[1]).split(" / ");
+const stackForEntryTf=tf=>tf==="M15"?WATCH_TIMEFRAME_SETS[2]:tf==="H4"||tf==="Daily"?WATCH_TIMEFRAME_SETS[0]:WATCH_TIMEFRAME_SETS[1];
+const stackEntryTf=stack=>({"4hr":"H4","1hr":"H1","15min":"M15"}[stackFrames(stack)[2]]||"H1");
 const WATCH_IMP=["Green","Blue","Red"];
 const WATCH_STOCH=["Below lower line","Inside lines","Above upper line"];
 const WATCH_STATUS=["Waiting","Armed","Triggered","Dead"];
@@ -426,7 +428,7 @@ const watchSize=(r,equity)=>{
 /* Pre-fills the trade form from a watchlist row. */
 const watchDraft=(r,units)=>{
   const dir=watchDir(r),imp={Green:"Green",Red:"Red",Blue:"Blue (other)"};
-  const frames=watchFrames(r),entryTf={"4hr":"H4","1hr":"H1","15min":"M15"}[frames[2]]||"H4";
+  const frames=watchFrames(r),entryTf=stackEntryTf(frames.join(" / "));
   return {pair:r.pair,direction:dir||"Long",tradingSystem:"Elder",timeframe:entryTf,watchTimeframes:frames.join(" / "),
     weeklyImpulse:frames[0]==="Weekly"?(imp[r.wImp]||""):"",dailyImpulse:frames[1]==="Daily"?(imp[r.dImp]||""):"",
     htf:dir==="Short"?"Bearish":"Bullish",
@@ -465,7 +467,7 @@ const CHECKS_ELDER=[
 {id:"e20",sec:"PSYCHOLOGY",text:"Trading because the setup exists — not boredom, FOMO, or recovering losses"},
 ];
 
-const BLANK={date:today(),closedDate:"",pair:"",session:"London",timeframe:"H1",watchTimeframes:"",direction:"Long",
+const BLANK={date:today(),closedDate:"",pair:"",session:"London",timeframe:"H1",watchTimeframes:WATCH_TIMEFRAME_SETS[1],direction:"Long",
   tradingSystem:"Joe Ross",
   entryThesis:"",wouldTakeRossAlone:"",wouldTakeElderAlone:"",
   rhType:"Ross Hook Long",entryType:"Standard Breakout",pivotWidth:"Normal",attempt:"1st",
@@ -479,7 +481,14 @@ const BLANK={date:today(),closedDate:"",pair:"",session:"London",timeframe:"H1",
   htf:"Bullish",tripleScreen:"2",entryQuality:"3",volatility:"Normal",newsImpact:"None",rules:"Yes",
   positionSize:"",
   entry:"",sl:"",tp:"",exitPrice:"",exitReason:"",stopHandling:"",result:"",pnl:"",rr:"",overnightFin:"",lifeIndexTotal:"",
-  readiness:"",readinessNote:"",emoPre:"Calm",emoPost:"Neutral",tags:"",chartWeekly:"",chartDaily:"",chartUrl:"",chartPost:"",notes:""};
+  readiness:"",readinessNote:"",emoPre:"Calm",emoPost:"Neutral",tags:"",chartHigher:"",chartIntermediate:"",chartEntry:"",chartExit:"",chartWeekly:"",chartDaily:"",chartUrl:"",chartPost:"",notes:""};
+const tradeFormFromRecord=t=>{
+  const stack=WATCH_TIMEFRAME_SETS.includes(t.watchTimeframes)?t.watchTimeframes:stackForEntryTf(t.timeframe);
+  return {...BLANK,...t,watchTimeframes:stack,timeframe:t.timeframe||stackEntryTf(stack),
+    chartHigher:t.chartHigher||t.chartWeekly||"",chartIntermediate:t.chartIntermediate||t.chartDaily||"",
+    chartEntry:t.chartEntry||t.chartUrl||"",chartExit:t.chartExit||t.chartPost||"",
+    chartWeekly:"",chartDaily:"",chartUrl:"",chartPost:""};
+};
 
   const CSS=[
     "*{box-sizing:border-box;margin:0;padding:0}body{background:#000;color:#f2a447;font-family:'Courier New',monospace}",
@@ -534,7 +543,7 @@ const BLANK={date:today(),closedDate:"",pair:"",session:"London",timeframe:"H1",
 
   function Kpi({l,v,c}){return(<div className="kpi"><div className="kl">{l}</div><div className="kv" style={{color:c}}>{v}</div></div>);}
   function GoalBar({label,cur,tgt,unit}){
-    const pct=tgt>0?Math.min(100,cur/tgt*100):0,c=pct>=100?"#58c99a":pct>=70?"#efbb62":"#f2a447";
+    const pct=tgt>0?Math.max(0,Math.min(100,cur/tgt*100)):0,c=pct>=100?"#58c99a":pct>=70?"#efbb62":"#f2a447";
     return(<div style={{marginBottom:10}}><div style={{display:"flex",justifyContent:"space-between",fontSize:10,color:"#9aa7b4",marginBottom:2}}><span>{label}</span><span style={{color:c}}>{parseFloat(cur).toFixed(1)}{unit} / {tgt}{unit}</span></div><div style={{height:4,background:"#111"}}><div style={{width:pct+"%",height:4,background:c,transition:"width .3s"}}/></div></div>);
   }
   /* Chart attachment — lets the user either paste an external link (TradingView,
@@ -596,22 +605,21 @@ const BLANK={date:today(),closedDate:"",pair:"",session:"London",timeframe:"H1",
     return(<span className="chip" style={{background:bg,border:"1px solid "+col,color:col}}>{sys==="Elder"?"ELDER":sys==="Hybrid"?"HYBRID":"JOE ROSS"}</span>);
   }
 
-  /* Sparkline — accepts deposits/bonuses as step-up markers on the curve */
-  function Sparkline({trades, deposits=[]}){
+  /* Trade performance curve. USD mode is realized trade P&L, independent of deposits. */
+  function Sparkline({trades,mode="R",onModeChange}){
     const [maPer,setMaPer]=useState(10);
     const tradePts=[...trades].sort((a,b)=>tradeStatDate(a).localeCompare(tradeStatDate(b)));
-    const depPts=[...deposits].sort((a,b)=>(a.date||"").localeCompare(b.date||""));
     let cum=0;
-    const pts=tradePts.map(t=>{cum+=+t.result||0;return{date:tradeStatDate(t),v:cum};});
-    if(pts.length<2)return(<div style={{color:"#748291",fontSize:10,padding:20,textAlign:"center"}}>NO DATA</div>);
+    const pts=tradePts.map(t=>{cum+=mode==="R"?(+t.result||0):netD(t);return{date:tradeStatDate(t),v:cum};});
+    if(!pts.length)return(<div style={{color:"#748291",fontSize:10,padding:20,textAlign:"center"}}>NO CLOSED TRADES IN THIS SCOPE</div>);
     const ma=pts.map((_,i)=>i<maPer-1?null:pts.slice(i-maPer+1,i+1).reduce((s,p)=>s+p.v,0)/maPer);
     const vals=pts.map(p=>p.v);
     const allV=[...vals,...ma.filter(v=>v!==null)];
-    const W=440,H=70,p=4,mn=Math.min(...allV),mx=Math.max(...allV),rng=mx-mn||1;
-    const sx=i=>p+i/(pts.length-1)*(W-p*2),sy=v=>p+(mx-v)/rng*(H-p*2);
+    const W=440,H=88,p=6,mn=Math.min(...allV),mx=Math.max(...allV),rng=mx-mn||1;
+    const sx=i=>pts.length===1?W/2:p+i/(pts.length-1)*(W-p*2),sy=v=>p+(mx-v)/rng*(H-p*2);
     const eq=vals.map((v,i)=>(i?"L":"M")+sx(i).toFixed(1)+","+sy(v).toFixed(1)).join(" ");
     const maPath=ma.reduce((acc,v,i)=>v===null?acc:acc+(acc===""?"M":"L")+sx(i).toFixed(1)+","+sy(v).toFixed(1),"");
-    const lc=vals[vals.length-1]>=0?"#58c99a":"#f2a447";
+    const unit=mode==="R"?"R":"$",lc=vals[vals.length-1]>=0?"#58c99a":"#ed7070";
     const lastE=vals[vals.length-1],lastMA=ma[ma.length-1];
     const aboveMA=lastMA!==null&&lastE>lastMA;
     const prevMA=lastMA!==null?ma.slice(0,-1).filter(v=>v!==null):[];
@@ -622,43 +630,34 @@ const BLANK={date:today(),closedDate:"",pair:"",session:"London",timeframe:"H1",
     })():null;
     const firstDate=pts[0]?.date||"";
     const lastDate=pts[pts.length-1]?.date||"";
-    const depMarkers=depPts.filter(d=>d.date>=firstDate&&d.date<=lastDate).map(d=>{
-      let nearestIdx=0;
-      for(let i=0;i<pts.length;i++){if(pts[i].date<=d.date)nearestIdx=i;}
-      return{x:sx(nearestIdx),amount:d.amount,label:d.label||"",date:d.date,type:d.type};
-    });
+    const showValue=v=>mode==="R"?`${v>=0?"+":""}${v.toFixed(2)}R`:fPnl(v);
     return(
       <div>
       <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:3}}>
       <div style={{display:"flex",gap:10,fontSize:10}}>
-      <span style={{color:lc}}>■ EQUITY (R)</span>
+      <span style={{color:lc}}>■ {mode==="R"?"CUMULATIVE R":"NET TRADE P&L ($)"}</span>
       <span style={{color:"rgba(255,255,255,0.5)"}}>— MA({maPer})</span>
-      {depMarkers.length>0&&<span style={{color:"#6db6e8"}}>↑ CAPITAL EVENT</span>}
       </div>
-      <div style={{display:"flex",gap:2}}>
+      <div style={{display:"flex",gap:3}}>
+      {["R","USD"].map(m=><button key={m} onClick={()=>onModeChange(m)} style={{padding:"1px 6px",border:"1px solid "+(mode===m?"#aaa":"#222"),background:"transparent",color:mode===m?"#fff":"#555",fontSize:10,cursor:"pointer",fontFamily:"monospace"}}>{m==="R"?"R":"$ P&L"}</button>)}
       {[5,10,20].map(n=>(<button key={n} onClick={()=>setMaPer(n)} style={{padding:"1px 6px",border:"1px solid "+(maPer===n?"#aaa":"#222"),background:"transparent",color:maPer===n?"#fff":"#444",fontSize:10,cursor:"pointer",fontFamily:"monospace"}}>{n}</button>))}
       </div>
       </div>
       <svg width={W} height={H}>
-      <defs><linearGradient id="sg" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stopColor={lc} stopOpacity="0.15"/><stop offset="100%" stopColor={lc} stopOpacity="0"/></linearGradient></defs>
-      <path d={eq+" L"+sx(pts.length-1)+","+H+" L"+sx(0)+","+H+" Z"} fill="url(#sg)"/>
+      <defs><linearGradient id={`sg-${mode}`} x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stopColor={lc} stopOpacity="0.15"/><stop offset="100%" stopColor={lc} stopOpacity="0"/></linearGradient></defs>
+      {mn<=0&&mx>=0&&<line x1={p} y1={sy(0)} x2={W-p} y2={sy(0)} stroke="#43505c" strokeWidth="1" strokeDasharray="3,3"/>}
+      <path d={eq+" L"+sx(pts.length-1)+","+H+" L"+sx(0)+","+H+" Z"} fill={`url(#sg-${mode})`}/>
       <path d={eq} fill="none" stroke={lc} strokeWidth="1.5"/>
       {maPath&&<path d={maPath} fill="none" stroke="rgba(255,255,255,0.55)" strokeWidth="1.2"/>}
-      {depMarkers.map((d,i)=>(
-        <g key={i}>
-        <line x1={d.x} y1={0} x2={d.x} y2={H} stroke={d.type==="Withdrawal"?"#cc4400":"#6db6e8"} strokeWidth="1" strokeDasharray="3,2" opacity="0.7"/>
-        <circle cx={d.x} cy={4} r="3" fill={d.type==="Withdrawal"?"#cc4400":"#6db6e8"} opacity="0.9"/>
-        <text x={d.x+4} y={12} fill={d.type==="Withdrawal"?"#cc4400":"#6db6e8"} fontSize="7" fontFamily="Courier New">{d.type==="Withdrawal"?"-":"+"}${(+d.amount||0).toLocaleString()}</text>
-        </g>
-      ))}
       <circle cx={sx(pts.length-1)} cy={sy(lastE)} r="3" fill={lc}/>
       {lastMA!==null&&<circle cx={sx(pts.length-1)} cy={sy(lastMA)} r="2.5" fill="rgba(255,255,255,0.6)"/>}
       {lastMA!==null&&<line x1={sx(pts.length-1)} y1={Math.min(sy(lastE),sy(lastMA))} x2={sx(pts.length-1)} y2={Math.max(sy(lastE),sy(lastMA))} stroke={aboveMA?"#58c99a":"#ed7070"} strokeWidth="1" strokeDasharray="2,2"/>}
       </svg>
+      <div style={{display:"flex",justifyContent:"space-between",fontSize:9,color:"#748291",marginTop:2}}><span>{firstDate}</span><span>N={pts.length} · LAST {showValue(lastE)}</span><span>{lastDate}</span></div>
       {lastMA!==null&&(
         <div style={{display:"flex",gap:14,marginTop:4,fontSize:10,flexWrap:"wrap"}}>
         <span style={{color:aboveMA?"#58c99a":"#ed7070",fontWeight:"bold"}}>{aboveMA?"▲ ABOVE MA":"▼ BELOW MA"}</span>
-        <span style={{color:"#9aa7b4"}}>GAP <span style={{color:aboveMA?"#58c99a":"#ed7070"}}>{+gap>=0?"+":""}{gap}R</span></span>
+        <span style={{color:"#9aa7b4"}}>GAP <span style={{color:aboveMA?"#58c99a":"#ed7070"}}>{+gap>=0?"+":""}{gap}{unit}</span></span>
         <span style={{color:"#9aa7b4"}}>MA SLOPE <span style={{color:maSlope>0.05?"#58c99a":maSlope<-0.05?"#ed7070":"#888"}}>{maSlope>0.05?"↗ RISING":maSlope<-0.05?"↘ FALLING":"→ FLAT"}</span></span>
         {crossIdx!==null&&<span style={{color:"#9aa7b4"}}>LAST CROSS <span style={{color:"#f2a447"}}>{crossIdx}T AGO</span></span>}
         </div>
@@ -839,16 +838,16 @@ const BLANK={date:today(),closedDate:"",pair:"",session:"London",timeframe:"H1",
       <span style={{marginLeft:"auto",display:"flex",gap:8,alignItems:"center",flexWrap:"wrap"}}>
       {accounts.map(a=>(<button key={a} onClick={()=>setAccount(a)} style={{padding:"1px 7px",border:"1px solid "+(a===account?"#f2a447":"#222"),background:a===account?"#1a0800":"transparent",color:a===account?"#ffd39a":"#9aa7b4",fontSize:10,cursor:"pointer",fontFamily:"monospace"}}>{a}</button>))}
       <input value={newAcc} onChange={e=>setNewAcc(e.target.value)} onKeyDown={e=>e.key==="Enter"&&addAccount()} placeholder="+ACC" style={{width:55,padding:"1px 4px",fontSize:10}}/>
-      <span style={{color:"#748291"}}>WR <span style={{color:wRate(closedTrades)>=.5?"#58c99a":"#ed7070"}}>{(wRate(closedTrades)*100).toFixed(1)}%</span></span>
-      <span style={{color:"#748291"}}>R <span style={{color:totR(closedTrades)>=0?"#58c99a":"#ed7070"}}>{f2(totR(closedTrades))}</span></span>
+      <span style={{color:"#748291"}}>ALL WR <span style={{color:wRate(closedTrades)>=.5?"#58c99a":"#ed7070"}}>{(wRate(closedTrades)*100).toFixed(1)}%</span></span>
+      <span style={{color:"#748291"}}>ALL R <span style={{color:totR(closedTrades)>=0?"#58c99a":"#ed7070"}}>{f2(totR(closedTrades))}</span></span>
       </span>
       </div>
       <div className="knav">
       {NAV.map(([id,l,k])=>(<button key={id} className={"kb"+(page===id?" on":"")} onClick={()=>setPage(id)}><span className="kb-k">{k}</span><span className="kb-l">{l}</span></button>))}
       </div>
       <div style={{padding:"18px 16px",maxWidth:1320,margin:"0 auto"}}>
-      {dayBreach&&<div style={{padding:"7px 12px",background:"#1a0000",border:"1px solid #660000",color:"#ff3300",fontSize:11,marginBottom:8}}>DAILY LIMIT: -{Math.abs(todayR).toFixed(2)}R — no more trades today.</div>}
-      {page==="dash"      &&<Dashboard trades={trades} goals={goals} mTrades={mTrades} deposits={deposits}/>}
+      {dayBreach&&page!=="dash"&&<div style={{padding:"7px 12px",background:"#1a0000",border:"1px solid #660000",color:"#ff3300",fontSize:11,marginBottom:8}}>DAILY LIMIT: -{Math.abs(todayR).toFixed(2)}R — no more trades today.</div>}
+      {page==="dash"      &&<Dashboard trades={trades} goals={goals} deposits={deposits} settings={settings} onOpenLog={()=>setPage("log")}/>}
       {page==="log"       &&<TradeLog trades={trades} saveTrades={saveTrades} showToast={showToast} draft={draft} lifeLog={lifeLog} clearDraft={()=>setDraft(null)}/>}
       {page==="check"     &&<Checklist checkLog={checkLog} saveCheckLog={saveCheckLog} showToast={showToast}/>}
       {page==="review"    &&<Review reviews={reviews} saveReviews={saveReviews} showToast={showToast}/>}
@@ -1015,7 +1014,7 @@ const BLANK={date:today(),closedDate:"",pair:"",session:"London",timeframe:"H1",
           setOpenMonths(prev=>new Set(prev).add(monthKey(t.date)));
         }else if(key==="enter"&&selId!=null){
           const t=filtered.find(x=>x.id===selId);
-          if(t){setForm({...BLANK,...t});setEditId(t.id);setOpen(true);}
+          if(t){setForm(tradeFormFromRecord(t));setEditId(t.id);setOpen(true);}
         }else if(key==="escape"){
           setSelId(null);
         }
@@ -1030,6 +1029,8 @@ const BLANK={date:today(),closedDate:"",pair:"",session:"London",timeframe:"H1",
     },[selId]);
 
     const sysVal=form.tradingSystem;
+    const tradeFrames=stackFrames(form.watchTimeframes);
+    const tradeEntryFrame=form.timeframe||tradeFrames[2];
     const tradeLifeIndex=lifeLog.find(e=>e.date===form.date);
     const linkedReadiness=tradeLifeIndex?liReadiness(tradeLifeIndex.total):(form.readiness?+form.readiness:null);
     const showRoss=sysVal==="Joe Ross"||sysVal==="Hybrid";
@@ -1095,6 +1096,7 @@ const BLANK={date:today(),closedDate:"",pair:"",session:"London",timeframe:"H1",
         headers.forEach((h,i)=>{obj[h]=vals[i]??""});
         if(!obj.pair?.trim())return null;
         const merged={...BLANK,...obj,id:Date.now()+Math.random(),outcome:getOut(obj.result)};
+        if(!WATCH_TIMEFRAME_SETS.includes(obj.watchTimeframes))merged.watchTimeframes=stackForEntryTf(obj.timeframe);
         {const si=scoreInfo(merged);merged.entryQuality=String(si.score);merged.entryQualityMax=String(si.max);}
         return merged;
       }).filter(Boolean);
@@ -1154,8 +1156,8 @@ const BLANK={date:today(),closedDate:"",pair:"",session:"London",timeframe:"H1",
         <div><label className="fl">CLOSING DATE</label><input type="date" value={form.closedDate||""} onChange={e=>F("closedDate",e.target.value)} /></div>
         <div><label className="fl">PAIR</label><input value={form.pair} onChange={e=>F("pair",e.target.value)} placeholder="EURUSD"/></div>
         <div><label className="fl">SESSION</label><select value={form.session} onChange={e=>F("session",e.target.value)}>{SESSIONS.map(o=><option key={o}>{o}</option>)}</select></div>
-        <div><label className="fl">TIMEFRAME</label><select value={form.timeframe} onChange={e=>F("timeframe",e.target.value)}>{TFS.map(o=><option key={o}>{o}</option>)}</select></div>
-        {form.watchTimeframes&&<div><label className="fl">WATCHLIST STACK</label><input readOnly value={form.watchTimeframes} style={{color:"#777"}}/></div>}
+        <div><label className="fl">TIMEFRAME STACK</label><select value={WATCH_TIMEFRAME_SETS.includes(form.watchTimeframes)?form.watchTimeframes:stackForEntryTf(form.timeframe)} onChange={e=>{const stack=e.target.value;setForm(p=>({...p,watchTimeframes:stack,timeframe:stackEntryTf(stack)}));}}>{WATCH_TIMEFRAME_SETS.map(stack=><option key={stack}>{stack}</option>)}</select></div>
+        <div><label className="fl">ENTRY TF</label><input readOnly value={tradeEntryFrame} style={{color:"#777"}}/></div>
         <div><label className="fl">DIRECTION</label><select value={form.direction} onChange={e=>F("direction",e.target.value)}><option>Long</option><option>Short</option></select></div>
         <div><label className="fl">HTF BIAS</label><select value={form.htf} onChange={e=>F("htf",e.target.value)}><option>Bullish</option><option>Bearish</option><option>Neutral</option></select></div>
         </div>
@@ -1344,10 +1346,10 @@ const BLANK={date:today(),closedDate:"",pair:"",session:"London",timeframe:"H1",
                     <div style={{marginBottom:8}}><label className="fl">TAGS</label><input value={form.tags} onChange={e=>F("tags",e.target.value)} placeholder="#tte #ledge #elder"/></div>
                     <div className="sec">CHARTS — paste a link or upload a screenshot straight from your device</div>
                     <div className="frow">
-                    <ChartField label="WEEKLY — SCREEN 1" value={form.chartWeekly} onChange={v=>F("chartWeekly",v)} placeholder="https://www.tradingview.com/..."/>
-                    <ChartField label="DAILY — SCREEN 2" value={form.chartDaily} onChange={v=>F("chartDaily",v)} placeholder="https://www.tradingview.com/..."/>
-                    <ChartField label="ENTRY SCREEN — 4H / 1H" value={form.chartUrl} onChange={v=>F("chartUrl",v)} placeholder="https://www.tradingview.com/..."/>
-                    <ChartField label="EXIT — WHEN THE TRADE ENDED" value={form.chartPost} onChange={v=>F("chartPost",v)} placeholder="chart at the moment you closed"/>
+                    <ChartField label={`HIGHER TIMEFRAME — ${tradeFrames[0]}`} value={form.chartHigher} onChange={v=>F("chartHigher",v)} placeholder="https://www.tradingview.com/..."/>
+                    <ChartField label={`INTERMEDIATE TIMEFRAME — ${tradeFrames[1]}`} value={form.chartIntermediate} onChange={v=>F("chartIntermediate",v)} placeholder="https://www.tradingview.com/..."/>
+                    <ChartField label={`ENTRY CHART — ${tradeEntryFrame}`} value={form.chartEntry} onChange={v=>F("chartEntry",v)} placeholder="https://www.tradingview.com/..."/>
+                    <ChartField label={`EXIT CHART — ${tradeEntryFrame} AT CLOSE`} value={form.chartExit} onChange={v=>F("chartExit",v)} placeholder="chart at the moment you closed"/>
                     </div>
                     <div style={{marginBottom:10}}><label className="fl">NOTES</label><textarea value={form.notes} onChange={e=>F("notes",e.target.value)}/></div>
                     <div style={{display:"flex",gap:6}}><button className="btn bp" onClick={handleSave}>{editId?"UPDATE":"SAVE"}</button><button className="btn" onClick={()=>{setOpen(false);setEditId(null);setForm(BLANK);}}>CANCEL</button></div>
@@ -1382,14 +1384,15 @@ const BLANK={date:today(),closedDate:"",pair:"",session:"London",timeframe:"H1",
             </div>
             {isOpen&&(
               <div style={{overflowX:"auto"}}>
-              <table><thead><tr>{["#","OPENED","CLOSED","PAIR","SYS","TF","DIR","SETUP","ENTRY TYPE","SCORE","READY / LI","3SCR","R:R","RESULT","P&L","OVN FIN","NET P&L","EXIT REASON","VOL","NEWS","RULES","TAGS","WEEKLY","DAILY","ENTRY","EXIT",""].map((h,i)=><th key={i}>{h}</th>)}</tr></thead>
-              <tbody>{arr.map((t,i)=>{const net=netD(t);const isSel=t.id===selId;const si=scoreInfo(t);return(
+              <table><thead><tr>{["#","OPENED","CLOSED","PAIR","SYS","TF","STACK","DIR","SETUP","ENTRY TYPE","SCORE","READY / LI","3SCR","R:R","RESULT","P&L","OVN FIN","NET P&L","EXIT REASON","VOL","NEWS","RULES","TAGS","HIGHER","INTERMEDIATE","ENTRY","EXIT",""].map((h,i)=><th key={i}>{h}</th>)}</tr></thead>
+              <tbody>{arr.map((t,i)=>{const net=netD(t);const isSel=t.id===selId;const si=scoreInfo(t);const chartFrames=stackFrames(t.watchTimeframes);const chartEntryFrame=t.timeframe||chartFrames[2];const chartHigher=t.chartHigher||t.chartWeekly||"",chartIntermediate=t.chartIntermediate||t.chartDaily||"",chartEntry=t.chartEntry||t.chartUrl||"",chartExit=t.chartExit||t.chartPost||"";return(
                 <tr key={t.id} ref={el=>{rowRefs.current[t.id]=el;}} onClick={()=>setSelId(t.id)}
                 style={isSel?{background:"#1a0f00",outline:"1px solid #f2a447",outlineOffset:"-1px",cursor:"pointer"}:{cursor:"pointer"}}>
                 <td style={{color:isSel?"#f2a447":"#333"}}>{isSel?"▸":arr.length-i}</td><td style={{color:"#9aa7b4"}}>{t.date}</td><td style={{color:"#9aa7b4"}}>{t.closedDate||"—"}</td>
                 <td style={{color:"#f2a447",fontWeight:"bold"}}>{t.pair}</td>
                 <td><SysBadge sys={t.tradingSystem}/></td>
                 <td style={{color:"#8794a1"}}>{t.timeframe}</td>
+                <td style={{color:"#748291",fontSize:9,whiteSpace:"nowrap"}}>{t.watchTimeframes||stackForEntryTf(t.timeframe)}</td>
                 <td><span className={t.direction==="Long"?"long":"short"}>{(t.direction||"").toUpperCase()}</span></td>
                 <td style={{fontSize:10,color:"#f2a447"}}>{t.tradingSystem==="Elder"?elderSetupLabel(t):(t.rhType||"").replace(" Long","↑").replace(" Short","↓")}</td>
                 <td><Badge type={t.entryType}/></td>
@@ -1406,11 +1409,11 @@ const BLANK={date:today(),closedDate:"",pair:"",session:"London",timeframe:"H1",
                 <td style={{fontSize:10,color:t.newsImpact==="Red"?"#ed7070":t.newsImpact==="Orange"?"#f2a447":t.newsImpact==="Yellow"?"#efbb62":"#333"}}>{t.newsImpact||"--"}</td>
                 <td style={{color:t.rules==="Yes"?"#58c99a":t.rules==="Partial"?"#efbb62":"#ed7070"}}>{t.rules}</td>
                 <td style={{fontSize:10,color:"#9aa7b4",maxWidth:80,overflow:"hidden",textOverflow:"ellipsis"}}>{(t.tags||"").slice(0,16)}</td>
-                <td>{(t.chartWeekly||"").length>4?<a href={t.chartWeekly} target="_blank" rel="noopener noreferrer" style={{color:"#bb99ff",fontSize:10,textDecoration:"none",border:"1px solid #332255",padding:"1px 4px"}}>WEEKLY↗</a>:<span style={{color:"#748291"}}>--</span>}</td>
-                <td>{(t.chartDaily||"").length>4?<a href={t.chartDaily} target="_blank" rel="noopener noreferrer" style={{color:"#00ffb3",fontSize:10,textDecoration:"none",border:"1px solid #003322",padding:"1px 4px"}}>DAILY↗</a>:<span style={{color:"#748291"}}>--</span>}</td>
-                <td>{(t.chartUrl||"").length>4?<a href={t.chartUrl} target="_blank" rel="noopener noreferrer" style={{color:"#f2a447",fontSize:10,textDecoration:"none",border:"1px solid #332200",padding:"1px 4px"}}>ENTRY↗</a>:<span style={{color:"#748291"}}>--</span>}</td>
-                <td>{(t.chartPost||"").length>4?<a href={t.chartPost} target="_blank" rel="noopener noreferrer" style={{color:"#6db6e8",fontSize:10,textDecoration:"none",border:"1px solid #003344",padding:"1px 4px"}}>EXIT↗</a>:<span style={{color:"#748291"}}>--</span>}</td>
-                <td><div style={{display:"flex",gap:3}}><button className="btn" style={{padding:"1px 5px",fontSize:10}} onClick={()=>{setForm({...BLANK,...t});setEditId(t.id);setOpen(true);}}>EDIT</button><button className="btn bd" onClick={async()=>{await saveTrades(trades.filter(x=>x.id!==t.id));showToast("DELETED");}}>DEL</button></div></td>
+                <td>{chartHigher.length>4?<a href={chartHigher} title={`Higher timeframe — ${chartFrames[0]}`} target="_blank" rel="noopener noreferrer" style={{color:"#bb99ff",fontSize:10,textDecoration:"none",border:"1px solid #332255",padding:"1px 4px"}}>{chartFrames[0].toUpperCase()}↗</a>:<span style={{color:"#748291"}}>--</span>}</td>
+                <td>{chartIntermediate.length>4?<a href={chartIntermediate} title={`Intermediate timeframe — ${chartFrames[1]}`} target="_blank" rel="noopener noreferrer" style={{color:"#00ffb3",fontSize:10,textDecoration:"none",border:"1px solid #003322",padding:"1px 4px"}}>{chartFrames[1].toUpperCase()}↗</a>:<span style={{color:"#748291"}}>--</span>}</td>
+                <td>{chartEntry.length>4?<a href={chartEntry} title={`Entry chart — ${chartEntryFrame}`} target="_blank" rel="noopener noreferrer" style={{color:"#f2a447",fontSize:10,textDecoration:"none",border:"1px solid #332200",padding:"1px 4px"}}>ENTRY↗</a>:<span style={{color:"#748291"}}>--</span>}</td>
+                <td>{chartExit.length>4?<a href={chartExit} title={`Exit chart — ${chartEntryFrame} at close`} target="_blank" rel="noopener noreferrer" style={{color:"#6db6e8",fontSize:10,textDecoration:"none",border:"1px solid #003344",padding:"1px 4px"}}>EXIT↗</a>:<span style={{color:"#748291"}}>--</span>}</td>
+                <td><div style={{display:"flex",gap:3}}><button className="btn" style={{padding:"1px 5px",fontSize:10}} onClick={()=>{setForm(tradeFormFromRecord(t));setEditId(t.id);setOpen(true);}}>EDIT</button><button className="btn bd" onClick={async()=>{await saveTrades(trades.filter(x=>x.id!==t.id));showToast("DELETED");}}>DEL</button></div></td>
                 </tr>
               );})}
               </tbody>
