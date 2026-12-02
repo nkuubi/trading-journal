@@ -7,13 +7,15 @@ const fPnl=n=>{const v=+n||0;return(v>=0?"+$":"-$")+Math.abs(v).toFixed(2);};
 const today=()=>new Date().toISOString().slice(0,10);
 const monthNow=()=>new Date().toISOString().slice(0,7);
 const totR=ts=>ts.reduce((s,t)=>s+(+t.result||0),0);
+const isClosedTrade=t=>Boolean(t.closedDate||t.result!==""&&t.result!=null||t.pnl!==""&&t.pnl!=null||t.exitPrice!==""&&t.exitPrice!=null);
+const tradeStatDate=t=>t.closedDate||t.date||"";
 /* Net dollar result of one trade. No separate commission term: the broker's
  *   cost is the bid/ask spread, which is already inside the fill prices and
  *   therefore inside P&L. Overnight financing is the only extra line. */
 const netD=t=>(+t.pnl||0)+(+t.overnightFin||0);
 const wRate=ts=>ts.length?ts.filter(t=>t.outcome==="win").length/ts.length:0;
 const getOut=r=>{const v=+r;return isNaN(v)?"be":v>0.05?"win":v<-0.05?"loss":"be";};
-const maxDD=ts=>{const s=[...ts].sort((a,b)=>(a.date||"").localeCompare(b.date||""));let pk=0,c=0,d=0;s.forEach(t=>{c+=+t.result||0;if(c>pk)pk=c;if(pk-c>d)d=pk-c;});return d;};
+const maxDD=ts=>{const s=[...ts].sort((a,b)=>tradeStatDate(a).localeCompare(tradeStatDate(b)));let pk=0,c=0,d=0;s.forEach(t=>{c+=+t.result||0;if(c>pk)pk=c;if(pk-c>d)d=pk-c;});return d;};
 const expectancy=ts=>{const w=ts.filter(t=>t.outcome==="win"),l=ts.filter(t=>t.outcome==="loss");if(!ts.length)return 0;return((w.length/ts.length)*(totR(w)/(w.length||1))-(l.length/ts.length)*(Math.abs(totR(l))/(l.length||1))).toFixed(3);};
 /* Profit factor = gross R won / gross R lost, in R-multiples (consistent with
  *   the rest of the app being R-centric rather than dollar-centric). Infinity
@@ -21,7 +23,7 @@ const expectancy=ts=>{const w=ts.filter(t=>t.outcome==="win"),l=ts.filter(t=>t.o
 const profitFactor=ts=>{const w=totR(ts.filter(t=>t.outcome==="win")),l=Math.abs(totR(ts.filter(t=>t.outcome==="loss")));if(l===0)return w>0?Infinity:0;return w/l;};
 const monthKey=d=>(d||"").slice(0,7)||"UNDATED";
 const monthLabel=k=>{if(k==="UNDATED")return"UNDATED";const[y,m]=k.split("-");const MN=["JAN","FEB","MAR","APR","MAY","JUN","JUL","AUG","SEP","OCT","NOV","DEC"];return MN[+m-1]+" "+y;};
-const ALL_FIELDS=["date","pair","session","timeframe","direction","tradingSystem","entryThesis","wouldTakeRossAlone","wouldTakeElderAlone","rhType","entryType","pivotWidth","attempt","point1","point2","point3","hookPrice","macdSlope","ema13","forceIndex","oscType","oscReading","oscExtreme","pullback","valueZone","impulseSystem","divergence","elderStrategy","weeklyImpulse","dailyImpulse","priceVsValue","falseBreakout","perfection","fbLevel","fbExtreme","closedInside","divIndicator","divP1","divP2","divH1","divH2","divZeroCross","divBars","marketState","congestionBars","rangeHigh","rangeLow","rangeEnvelope","oscUsed","entryQualityMax","impulseVeto","htf","tripleScreen","entryQuality","volatility","newsImpact","rules","positionSize","entry","sl","tp","exitPrice","exitReason","stopHandling","result","pnl","rr","overnightFin","emoPre","emoPost","tags","chartWeekly","chartDaily","chartUrl","chartPost","notes"];
+const ALL_FIELDS=["date","closedDate","pair","session","timeframe","watchTimeframes","direction","tradingSystem","entryThesis","wouldTakeRossAlone","wouldTakeElderAlone","rhType","entryType","pivotWidth","attempt","point1","point2","point3","hookPrice","macdSlope","ema13","forceIndex","oscType","oscReading","oscExtreme","pullback","valueZone","impulseSystem","divergence","elderStrategy","weeklyImpulse","dailyImpulse","priceVsValue","falseBreakout","perfection","fbLevel","fbExtreme","closedInside","divIndicator","divP1","divP2","divH1","divH2","divZeroCross","divBars","marketState","congestionBars","rangeHigh","rangeLow","rangeEnvelope","oscUsed","entryQualityMax","impulseVeto","htf","tripleScreen","entryQuality","volatility","newsImpact","rules","positionSize","entry","sl","tp","exitPrice","exitReason","stopHandling","result","pnl","rr","overnightFin","readiness","readinessNote","emoPre","emoPost","tags","chartWeekly","chartDaily","chartUrl","chartPost","notes"];
 /* Exit reasons, grouped the way the exit is decided. Elder's journal lists eight exit tactics:
  *   target, stop, value zone, envelope, "going nowhere", "starting to turn", plus two negative
  *   exits, "couldn't stand the pain" and "recognising a junk trade after I entered" (Ch. 59, Sec. D).
@@ -380,6 +382,8 @@ const elderSetupLabel=t=>stratShort(t.elderStrategy)||impColor(dailyImp(t))||"--
 const RISK_PCT=2;
 const wholeUnits=u=>Math.floor(+(+u).toFixed(6));
 const WATCH_SIDES=["Long only","Short only","Stand aside"];
+const WATCH_TIMEFRAME_SETS=["Weekly / Daily / 4hr","Daily / 4hr / 1hr","4hr / 1hr / 15min"];
+const watchFrames=r=>(r.timeframeSet||WATCH_TIMEFRAME_SETS[0]).split(" / ");
 const WATCH_IMP=["Green","Blue","Red"];
 const WATCH_STOCH=["Below lower line","Inside lines","Above upper line"];
 const WATCH_STATUS=["Waiting","Armed","Triggered","Dead"];
@@ -387,15 +391,16 @@ const watchDir=r=>r.side==="Long only"?"Long":r.side==="Short only"?"Short":"";
 /* What the rules say about this pair right now, ignoring the status you typed. */
 const watchCheck=r=>{
   const dir=watchDir(r);
-  if(!dir)return {state:"STAND ASIDE",tone:"#888888",reasons:["No allowed side: the weekly is flat or the screens disagree."]};
+  const [trendTf,signalTf]=watchFrames(r);
+  if(!dir)return {state:"STAND ASIDE",tone:"#888888",reasons:[`No allowed side: the ${trendTf} trend is flat or the screens disagree.`]};
   const bad=dir==="Long"?"Red":"Green",veto=[];
-  if(r.wImp===bad)veto.push("weekly impulse is "+bad);
-  if(r.dImp===bad)veto.push("daily impulse is "+bad);
+  if(r.wImp===bad)veto.push(watchFrames(r)[0]+" impulse is "+bad);
+  if(r.dImp===bad)veto.push(watchFrames(r)[1]+" impulse is "+bad);
   if(veto.length)return {state:"VETOED",tone:"#cc2200",reasons:[(dir==="Long"?"Buying":"Shorting")+" is forbidden: "+veto.join(" and ")+"."]};
   const wrong=dir==="Long"?"Above upper line":"Below lower line",right=dir==="Long"?"Below lower line":"Above upper line";
   if(r.stoch===wrong)return {state:"WRONG SIDE",tone:"#cc2200",reasons:[dir==="Long"?"Stochastic is overbought: don't buy.":"Stochastic is oversold: don't short."]};
-  if(r.stoch===right)return {state:"ARMED",tone:"#00cc44",reasons:["The weekly allows it and the daily Stochastic is beyond its line in the right direction."]};
-  return {state:"WAITING",tone:"#ffaa33",reasons:["Side allowed; waiting for the daily Stochastic to reach its line."]};
+  if(r.stoch===right)return {state:"ARMED",tone:"#00cc44",reasons:[`The ${trendTf} allows it and the ${signalTf} Stochastic is beyond its line in the right direction.`]};
+  return {state:"WAITING",tone:"#ffaa33",reasons:[`Side allowed; waiting for the ${signalTf} Stochastic to reach its line.`]};
 };
 /* Reward-to-risk and sanity checks on the written plan. */
 const watchPlan=r=>{
@@ -422,9 +427,11 @@ const watchSize=(r,equity)=>{
 /* Pre-fills the trade form from a watchlist row. */
 const watchDraft=(r,units)=>{
   const dir=watchDir(r),imp={Green:"Green",Red:"Red",Blue:"Blue (other)"};
-  return {pair:r.pair,direction:dir||"Long",tradingSystem:"Elder",htf:dir==="Short"?"Bearish":"Bullish",
+  const frames=watchFrames(r),entryTf={"4hr":"H4","1hr":"H1","15min":"M15"}[frames[2]]||"H4";
+  return {pair:r.pair,direction:dir||"Long",tradingSystem:"Elder",timeframe:entryTf,watchTimeframes:frames.join(" / "),
+    weeklyImpulse:frames[0]==="Weekly"?(imp[r.wImp]||""):"",dailyImpulse:frames[1]==="Daily"?(imp[r.dImp]||""):"",
+    htf:dir==="Short"?"Bearish":"Bullish",
     entry:r.trigger||"",sl:r.stop||"",tp:r.target||"",
-    weeklyImpulse:imp[r.wImp]||"",dailyImpulse:imp[r.dImp]||"",
     oscType:"Stochastic",oscExtreme:dir==="Long"&&r.stoch==="Below lower line"?"Oversold":dir==="Short"&&r.stoch==="Above upper line"?"Overbought":"",
     positionSize:units&&wholeUnits(units)>=1?String(wholeUnits(units)):"",tags:"#watchlist",notes:r.notes||""};
 };
@@ -459,7 +466,7 @@ const CHECKS_ELDER=[
 {id:"e20",sec:"PSYCHOLOGY",text:"Trading because the setup exists — not boredom, FOMO, or recovering losses"},
 ];
 
-const BLANK={date:today(),pair:"",session:"London",timeframe:"H1",direction:"Long",
+const BLANK={date:today(),closedDate:"",pair:"",session:"London",timeframe:"H1",watchTimeframes:"",direction:"Long",
   tradingSystem:"Joe Ross",
   entryThesis:"",wouldTakeRossAlone:"",wouldTakeElderAlone:"",
   rhType:"Ross Hook Long",entryType:"Standard Breakout",pivotWidth:"Normal",attempt:"1st",
@@ -473,7 +480,7 @@ const BLANK={date:today(),pair:"",session:"London",timeframe:"H1",direction:"Lon
   htf:"Bullish",tripleScreen:"2",entryQuality:"3",volatility:"Normal",newsImpact:"None",rules:"Yes",
   positionSize:"",
   entry:"",sl:"",tp:"",exitPrice:"",exitReason:"",stopHandling:"",result:"",pnl:"",rr:"",overnightFin:"",
-  emoPre:"Calm",emoPost:"Neutral",tags:"",chartWeekly:"",chartDaily:"",chartUrl:"",chartPost:"",notes:""};
+  readiness:"",readinessNote:"",emoPre:"Calm",emoPost:"Neutral",tags:"",chartWeekly:"",chartDaily:"",chartUrl:"",chartPost:"",notes:""};
 
   const CSS=[
     "*{box-sizing:border-box;margin:0;padding:0}body{background:#000;color:#ff8c00;font-family:'Courier New',monospace}",
@@ -572,10 +579,10 @@ const BLANK={date:today(),pair:"",session:"London",timeframe:"H1",direction:"Lon
   /* Sparkline — accepts deposits/bonuses as step-up markers on the curve */
   function Sparkline({trades, deposits=[]}){
     const [maPer,setMaPer]=useState(10);
-    const tradePts=[...trades].sort((a,b)=>(a.date||"").localeCompare(b.date||""));
+    const tradePts=[...trades].sort((a,b)=>tradeStatDate(a).localeCompare(tradeStatDate(b)));
     const depPts=[...deposits].sort((a,b)=>(a.date||"").localeCompare(b.date||""));
     let cum=0;
-    const pts=tradePts.map(t=>{cum+=+t.result||0;return{date:t.date||"",v:cum};});
+    const pts=tradePts.map(t=>{cum+=+t.result||0;return{date:tradeStatDate(t),v:cum};});
     if(pts.length<2)return(<div style={{color:"#333",fontSize:10,padding:20,textAlign:"center"}}>NO DATA</div>);
     const ma=pts.map((_,i)=>i<maPer-1?null:pts.slice(i-maPer+1,i+1).reduce((s,p)=>s+p.v,0)/maPer);
     const vals=pts.map(p=>p.v);
@@ -786,8 +793,9 @@ const BLANK={date:today(),pair:"",session:"London",timeframe:"H1",direction:"Lon
     const saveLifeLog=async li=>{setLifeLog(li);await sv(K+":li",li);};
     const addAccount=async()=>{const name=newAcc.trim().toUpperCase();if(!name||accounts.includes(name))return;const next=[...accounts,name];setAccounts(next);await sv("app:accounts",next);setNewAcc("");setAccount(name);showToast("CREATED "+name);};
 
-    const mTrades=trades.filter(t=>t.date?.startsWith(monthNow()));
-    const todayR=totR(trades.filter(t=>t.date===today()));
+    const closedTrades=trades.filter(isClosedTrade);
+    const mTrades=closedTrades.filter(t=>tradeStatDate(t).startsWith(monthNow()));
+    const todayR=totR(closedTrades.filter(t=>tradeStatDate(t)===today()));
     const monthR=totR(mTrades);
     const dayBreach=todayR<0&&Math.abs(todayR)>=settings.dailyLimit;
     const monBreach=monthR<0&&Math.abs(monthR)>=settings.monthlyLimit;
@@ -796,7 +804,7 @@ const BLANK={date:today(),pair:"",session:"London",timeframe:"H1",direction:"Lon
 
     const totalDeposited=deposits.filter(d=>d.type==="Deposit").reduce((s,d)=>s+(+d.amount||0),0);
     const totalBonus=deposits.filter(d=>d.type==="Bonus").reduce((s,d)=>s+(+d.amount||0),0);
-    const netPnlDollar=trades.reduce((s,t)=>s+netD(t),0);
+    const netPnlDollar=closedTrades.reduce((s,t)=>s+netD(t),0);
     const withdrawnTotal=deposits.filter(d=>d.type==="Withdrawal").reduce((a,d)=>a+(+d.amount||0),0);
     const journalBalance=totalDeposited+totalBonus-withdrawnTotal+netPnlDollar;
 
@@ -811,16 +819,14 @@ const BLANK={date:today(),pair:"",session:"London",timeframe:"H1",direction:"Lon
       <span style={{color:"#ffaa33"}}>{clock.toTimeString().slice(0,8)}</span>
       {dayBreach&&<span style={{color:"#ff2200",fontWeight:"bold"}}>DAY LIMIT HIT</span>}
       {monBreach&&<span style={{color:"#ff0000",fontWeight:"bold"}}>MONTH LIMIT — STOP</span>}
-      {todayLI&&<span style={{color:liColor(todayLI.total),fontSize:9}}>LIFE: {todayLI.total}/{liMax}</span>}
-      <span style={{color:todayMood?(todayMood.score>=7?"#00cc44":"#cc2200"):"#444",fontSize:9}}>READY:{todayMood?(todayMood.score>=8?" GREEN":todayMood.score>=6?" YELLOW":" RED"):" UNLOGGED"}</span>
       {totalDeposited>0&&<span style={{color:"#00aaff",fontSize:9}}>DEP <span style={{fontWeight:"bold"}}>${totalDeposited.toLocaleString(undefined,{minimumFractionDigits:0,maximumFractionDigits:0})}</span></span>}
       {totalBonus>0&&<span style={{color:"#00ffaa",fontSize:9}}>BONUS <span style={{fontWeight:"bold"}}>${totalBonus.toLocaleString(undefined,{minimumFractionDigits:0,maximumFractionDigits:0})}</span></span>}
       {netPnlDollar!==0&&<span style={{color:netPnlDollar>=0?"#00cc44":"#cc2200",fontSize:9}}>P&L {fPnl(netPnlDollar)}</span>}
       <span style={{marginLeft:"auto",display:"flex",gap:8,alignItems:"center",flexWrap:"wrap"}}>
       {accounts.map(a=>(<button key={a} onClick={()=>setAccount(a)} style={{padding:"1px 7px",border:"1px solid "+(a===account?"#ff8c00":"#222"),background:a===account?"#1a0800":"transparent",color:a===account?"#ff8c00":"#444",fontSize:9,cursor:"pointer",fontFamily:"monospace"}}>{a}</button>))}
       <input value={newAcc} onChange={e=>setNewAcc(e.target.value)} onKeyDown={e=>e.key==="Enter"&&addAccount()} placeholder="+ACC" style={{width:55,padding:"1px 4px",fontSize:9}}/>
-      <span style={{color:"#333"}}>WR <span style={{color:wRate(trades)>=.5?"#00cc44":"#cc2200"}}>{(wRate(trades)*100).toFixed(1)}%</span></span>
-      <span style={{color:"#333"}}>R <span style={{color:totR(trades)>=0?"#00cc44":"#cc2200"}}>{f2(totR(trades))}</span></span>
+      <span style={{color:"#333"}}>WR <span style={{color:wRate(closedTrades)>=.5?"#00cc44":"#cc2200"}}>{(wRate(closedTrades)*100).toFixed(1)}%</span></span>
+      <span style={{color:"#333"}}>R <span style={{color:totR(closedTrades)>=0?"#00cc44":"#cc2200"}}>{f2(totR(closedTrades))}</span></span>
       </span>
       </div>
       <div className="knav">
@@ -828,7 +834,7 @@ const BLANK={date:today(),pair:"",session:"London",timeframe:"H1",direction:"Lon
       </div>
       <div style={{padding:10,maxWidth:1200,margin:"0 auto"}}>
       {dayBreach&&<div style={{padding:"7px 12px",background:"#1a0000",border:"1px solid #660000",color:"#ff3300",fontSize:11,marginBottom:8}}>DAILY LIMIT: -{Math.abs(todayR).toFixed(2)}R — no more trades today.</div>}
-      {page==="dash"      &&<Dashboard trades={trades} mood={mood} saveMood={saveMood} goals={goals} mTrades={mTrades} todayLI={todayLI} deposits={deposits}/>}
+      {page==="dash"      &&<Dashboard trades={trades} goals={goals} mTrades={mTrades} deposits={deposits}/>}
       {page==="log"       &&<TradeLog trades={trades} saveTrades={saveTrades} showToast={showToast} draft={draft} clearDraft={()=>setDraft(null)}/>}
       {page==="check"     &&<Checklist checkLog={checkLog} saveCheckLog={saveCheckLog} showToast={showToast}/>}
       {page==="review"    &&<Review reviews={reviews} saveReviews={saveReviews} showToast={showToast}/>}
@@ -847,20 +853,19 @@ const BLANK={date:today(),pair:"",session:"London",timeframe:"H1",direction:"Lon
   function acKey(a){return"acc:"+a.replace(/\s+/g,"_");}
 
   /* DASHBOARD */
-  function Dashboard({trades,mood,saveMood,goals,mTrades,todayLI,deposits}){
-    const wins=trades.filter(t=>t.outcome==="win").length,losses=trades.filter(t=>t.outcome==="loss").length;
-    const wr=(wRate(trades)*100).toFixed(1),tr=totR(trades).toFixed(2),dd=maxDD(trades).toFixed(2);
-    const netPnl=trades.reduce((s,t)=>s+netD(t),0),ex=expectancy(trades);
-    const pf=profitFactor(trades);
+  function Dashboard({trades,goals,mTrades,deposits}){
+    const closedTrades=trades.filter(isClosedTrade);
+    const wins=closedTrades.filter(t=>t.outcome==="win").length,losses=closedTrades.filter(t=>t.outcome==="loss").length;
+    const wr=(wRate(closedTrades)*100).toFixed(1),tr=totR(closedTrades).toFixed(2),dd=maxDD(closedTrades).toFixed(2);
+    const netPnl=closedTrades.reduce((s,t)=>s+netD(t),0),ex=expectancy(closedTrades);
+    const pf=profitFactor(closedTrades);
     const totalDeposited=(deposits||[]).filter(d=>d.type==="Deposit").reduce((s,d)=>s+(+d.amount||0),0);
     const totalBonus=(deposits||[]).filter(d=>d.type==="Bonus").reduce((s,d)=>s+(+d.amount||0),0);
     const totalWithdrawn=(deposits||[]).filter(d=>d.type==="Withdrawal").reduce((s,d)=>s+(+d.amount||0),0);
     const netCapital=totalDeposited+totalBonus-totalWithdrawn;
     const currentBalance=netCapital+netPnl;
 
-    const [ms,setMs]=useState(mood.find(m=>m.date===today())?.score||7);
-    const moodColor=ms>=8?"#00cc44":ms>=6?"#ffaa33":"#cc2200";
-    const streak=(()=>{const s=[...trades].sort((a,b)=>(a.date||"").localeCompare(b.date||""));if(!s.length)return{t:"none",n:0};const last=s[s.length-1].outcome;let c=0;for(let i=s.length-1;i>=0;i--){if(s[i].outcome===last)c++;else break;}return{t:last,n:c};})();
+    const streak=(()=>{const s=[...closedTrades].sort((a,b)=>tradeStatDate(a).localeCompare(tradeStatDate(b)));if(!s.length)return{t:"none",n:0};const last=s[s.length-1].outcome;let c=0;for(let i=s.length-1;i>=0;i--){if(s[i].outcome===last)c++;else break;}return{t:last,n:c};})();
     return(
       <div>
       <div className="kgrid" style={{marginBottom:1}}>
@@ -879,8 +884,11 @@ const BLANK={date:today(),pair:"",session:"London",timeframe:"H1",direction:"Lon
            ["STREAK",streak.n+(streak.t==="win"?"W":streak.t==="loss"?"L":"—"),streak.t==="win"?"#00cc44":streak.t==="loss"?"#cc2200":"#444"],
       ].map(([l,v,c])=>(<Kpi key={l} l={l} v={v} c={c}/>))}
       </div>
+      <div className="panel" style={{marginBottom:1}}><div className="ph">SYSTEM PERFORMANCE — CLOSED TRADES</div><div className="g2">
+      {[...SYSTEMS.map(sys=>({label:sys,arr:trades.filter(t=>(t.tradingSystem||"Joe Ross")===sys&&isClosedTrade(t))})),{label:"OVERALL",arr:trades.filter(isClosedTrade)}].map(({label,arr})=>(<div key={label} style={{padding:8,borderBottom:"1px solid #111"}}><div style={{fontSize:9,color:label==="OVERALL"?"#fff":"#ff8c00",letterSpacing:1,marginBottom:4}}>{label.toUpperCase()} · {arr.length} TRADES</div><div style={{fontSize:10,color:"#888"}}>WR <b style={{color:wRate(arr)>=.5?"#00cc44":"#cc2200"}}>{(wRate(arr)*100).toFixed(1)}%</b>　TOTAL R <b style={{color:totR(arr)>=0?"#00cc44":"#cc2200"}}>{f2(totR(arr))}</b>　EXPECTANCY <b>{expectancy(arr)}R</b></div></div>))}
+      </div></div>
       <div className="g2" style={{marginBottom:1}}>
-      <div className="panel"><div className="ph">EQUITY CURVE</div><Sparkline trades={trades} deposits={deposits||[]}/></div>
+      <div className="panel"><div className="ph">EQUITY CURVE</div><Sparkline trades={closedTrades} deposits={deposits||[]}/></div>
       <div className="panel">
       <div className="ph">OUTCOME STREAM — LAST 50</div>
       <div style={{display:"flex",flexWrap:"wrap",gap:2}}>
@@ -903,27 +911,6 @@ const BLANK={date:today(),pair:"",session:"London",timeframe:"H1",direction:"Lon
       </div>
       <div className="g2" style={{marginBottom:1}}>
       <div className="panel">
-      <div className="ph">READINESS GATE</div>
-      {todayLI&&(
-        <div style={{marginBottom:10}}>
-        <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:6}}>
-        <span style={{fontSize:9,color:"#555",letterSpacing:1}}>LIFE INDEX TODAY</span>
-        <span style={{fontSize:18,fontWeight:"bold",color:liColor(todayLI.total)}}>{todayLI.total}/{liMax}</span>
-        </div>
-        <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:4,marginBottom:8}}>
-        {LI_DOMAINS.map(d=>{const ds=liDomScore(d,todayLI.selections);const pct=ds/d.max*100;return(<div key={d.id}><div style={{display:"flex",justifyContent:"space-between",fontSize:8,color:"#444",marginBottom:2}}><span>{d.label}</span><span style={{color:d.color}}>{ds}/{d.max}</span></div><div style={{height:3,background:"#111"}}><div style={{width:pct+"%",height:3,background:d.color}}/></div></div>);})}
-        </div>
-        <div style={{fontSize:10,fontWeight:"bold",color:liColor(todayLI.total),marginBottom:8,letterSpacing:1}}>{liGate(todayLI.total)}</div>
-        </div>
-      )}
-      <div style={{display:"flex",alignItems:"center",gap:10,marginBottom:8}}><span style={{fontSize:28,fontWeight:"bold",color:moodColor,minWidth:28}}>{ms}</span><input type="range" min="1" max="10" value={ms} onChange={e=>setMs(+e.target.value)} style={{flex:1}}/></div>
-      <div style={{fontSize:10,color:moodColor,fontWeight:"bold",marginBottom:8}}>{ms>=8?"GREEN — TRADE NORMALLY":ms>=6?"YELLOW — HALF SIZE":"RED — OBSERVE ONLY"}</div>
-      <div style={{display:"flex",gap:6}}>
-      <button className="btn bp" onClick={async()=>{await saveMood([{date:today(),score:ms},...mood.filter(m=>m.date!==today())].slice(0,60));}}>LOG READINESS</button>
-      {todayLI&&<button className="btn" onClick={()=>setMs(Math.round(todayLI.total/liMax*10))}>USE LIFE INDEX</button>}
-      </div>
-      </div>
-      <div className="panel">
       <div className="ph">MONTH — {monthNow()}</div>
       <GoalBar label="R EARNED" cur={totR(mTrades)} tgt={goals.monthlyR} unit="R"/>
       <GoalBar label="WIN RATE" cur={+(wRate(mTrades)*100).toFixed(1)} tgt={goals.winRate} unit="%"/>
@@ -934,10 +921,10 @@ const BLANK={date:today(),pair:"",session:"London",timeframe:"H1",direction:"Lon
       <div className="ph">RECENT TRADES</div>
       {!trades.length?(<div style={{color:"#333",fontSize:10,textAlign:"center",padding:14}}>NO TRADES — GO TO LOG</div>):(
         <div style={{overflowX:"auto"}}>
-        <table><thead><tr>{["#","DATE","PAIR","SYS","SES","DIR","SETUP","ENTRY","3SCR","R:R","RESULT","P&L","OVN FIN","TAGS"].map(h=><th key={h}>{h}</th>)}</tr></thead>
+        <table><thead><tr>{["#","OPENED","CLOSED","PAIR","SYS","SES","DIR","SETUP","ENTRY","3SCR","R:R","RESULT","P&L","OVN FIN","TAGS"].map(h=><th key={h}>{h}</th>)}</tr></thead>
         <tbody>{[...trades].sort((a,b)=>(b.date||"").localeCompare(a.date||"")).slice(0,15).map((t,i)=>(
           <tr key={t.id}>
-          <td style={{color:"#333"}}>{trades.length-i}</td><td style={{color:"#555"}}>{t.date}</td>
+          <td style={{color:"#333"}}>{trades.length-i}</td><td style={{color:"#555"}}>{t.date}</td><td style={{color:"#555"}}>{t.closedDate||"OPEN"}</td>
           <td style={{color:"#ff8c00",fontWeight:"bold"}}>{t.pair}</td>
           <td><SysBadge sys={t.tradingSystem}/></td>
           <td style={{color:"#555",fontSize:9}}>{(t.session||"").slice(0,3).toUpperCase()}</td>
@@ -1047,6 +1034,8 @@ const BLANK={date:today(),pair:"",session:"London",timeframe:"H1",direction:"Lon
     const liveWarnings=(()=>{
       const w=[];
       if(sysVal!=="Joe Ross"&&elderBlocked(form))w.push(`IMPULSE VETO: ${form.direction==="Long"?"buying":"shorting"} is not permitted — ${vetoReason(form)}.`);
+      if((+form.readiness||7)<=5)w.push("READINESS GATE: score is 5 or lower — stand aside and do not open this trade.");
+      else if((+form.readiness||7)<=7)w.push("READINESS GATE: score is 6–7 — consider half of the planned size.");
       if(form.entry&&!form.sl)w.push("No protective stop set.");
       if(!form.positionSize)w.push("Position size not set.");
       const rr=autoRR();
@@ -1100,6 +1089,7 @@ const BLANK={date:today(),pair:"",session:"London",timeframe:"H1",direction:"Lon
 
     const handleSave=async()=>{
       if(!form.pair.trim()){showToast("ENTER PAIR");return;}
+      if((form.result!==""||form.pnl!==""||form.exitPrice!==""||form.exitReason)&&!form.closedDate){showToast("ADD CLOSING DATE FOR A CLOSED TRADE");return;}
       if(sysVal==="Hybrid"&&!form.entryThesis.trim()){showToast("HYBRID REQUIRES AN ENTRY THESIS");return;}
       const t={...form,pair:form.pair.toUpperCase(),id:editId||(Date.now()+Math.random()),outcome:getOut(form.result),rr:autoRR()||form.rr,entryQuality:String(qScore),entryQualityMax:String(info.max),impulseVeto:(sysVal!=="Joe Ross"&&elderBlocked(form))?"Yes":"No"};
       await saveTrades(editId?trades.map(x=>x.id===editId?t:x):[t,...trades]);
@@ -1143,9 +1133,11 @@ const BLANK={date:today(),pair:"",session:"London",timeframe:"H1",direction:"Lon
         )}
         <div className="frow">
         <div><label className="fl">DATE</label><input type="date" value={form.date} onChange={e=>F("date",e.target.value)}/></div>
+        <div><label className="fl">CLOSING DATE</label><input type="date" value={form.closedDate||""} onChange={e=>F("closedDate",e.target.value)} /></div>
         <div><label className="fl">PAIR</label><input value={form.pair} onChange={e=>F("pair",e.target.value)} placeholder="EURUSD"/></div>
         <div><label className="fl">SESSION</label><select value={form.session} onChange={e=>F("session",e.target.value)}>{SESSIONS.map(o=><option key={o}>{o}</option>)}</select></div>
         <div><label className="fl">TIMEFRAME</label><select value={form.timeframe} onChange={e=>F("timeframe",e.target.value)}>{TFS.map(o=><option key={o}>{o}</option>)}</select></div>
+        {form.watchTimeframes&&<div><label className="fl">WATCHLIST STACK</label><input readOnly value={form.watchTimeframes} style={{color:"#777"}}/></div>}
         <div><label className="fl">DIRECTION</label><select value={form.direction} onChange={e=>F("direction",e.target.value)}><option>Long</option><option>Short</option></select></div>
         <div><label className="fl">HTF BIAS</label><select value={form.htf} onChange={e=>F("htf",e.target.value)}><option>Bullish</option><option>Bearish</option><option>Neutral</option></select></div>
         </div>
@@ -1320,6 +1312,13 @@ const BLANK={date:today(),pair:"",session:"London",timeframe:"H1",direction:"Lon
                       {form.pnl&&form.overnightFin&&<span style={{fontWeight:"bold"}}>NET <span style={{color:(+form.pnl+(+form.overnightFin||0))>=0?"#00cc44":"#cc2200"}}>{fPnl(+form.pnl+(+form.overnightFin||0))}</span></span>}
                       </div>
                     )}
+                    <div className="sec">TRADE READINESS — RATE THIS TRADE BEFORE ENTRY</div>
+                    {(()=>{const score=form.readiness===""?7:+form.readiness;const color=score>=8?"#00cc44":score>=6?"#ffaa33":"#cc2200";const gate=score>=8?"READY — NORMAL PLANNED SIZE":score>=6?"CAUTION — HALF PLANNED SIZE":"NOT READY — STAND ASIDE";return <div style={{padding:"8px 10px",border:"1px solid #222",marginBottom:10}}>
+                    <div style={{display:"flex",alignItems:"center",gap:10}}><span style={{fontSize:24,fontWeight:"bold",color,minWidth:28}}>{score}</span><input type="range" min="1" max="10" step="1" value={score} onChange={e=>F("readiness",e.target.value)} style={{flex:1}}/><span style={{fontSize:9,color:"#555"}}>/10</span></div>
+                    <div style={{fontSize:10,color,fontWeight:"bold",margin:"4px 0 8px"}}>{gate}</div>
+                    <div style={{fontSize:9,color:"#555",marginBottom:6}}>Score your current ability to follow this trade’s plan: 1–5 stand aside; 6–7 reduce size; 8–10 normal planned size. This is a decision aid, not a guarantee.</div>
+                    <label className="fl">WHY THIS READINESS SCORE?</label><input value={form.readinessNote||""} onChange={e=>F("readinessNote",e.target.value)} placeholder="e.g. tired, distracted, fully focused"/>
+                    </div>})()}
                     <div className="frow">
                     {[["volatility","VOLATILITY",["Low","Normal","High"]],["newsImpact","NEWS",["None","Yellow","Orange","Red"]],["rules","RULES",["Yes","Partial","No"]]].map(([k,l,opts])=>(<div key={k}><label className="fl">{l}</label><select value={form[k]} onChange={e=>F(k,e.target.value)}>{opts.map(o=><option key={o}>{o}</option>)}</select></div>))}
                     </div>
@@ -1366,11 +1365,11 @@ const BLANK={date:today(),pair:"",session:"London",timeframe:"H1",direction:"Lon
             </div>
             {isOpen&&(
               <div style={{overflowX:"auto"}}>
-              <table><thead><tr>{["#","DATE","PAIR","SYS","TF","DIR","SETUP","ENTRY TYPE","SCORE","3SCR","R:R","RESULT","P&L","OVN FIN","NET P&L","EXIT REASON","VOL","NEWS","RULES","TAGS","WEEKLY","DAILY","ENTRY","EXIT",""].map((h,i)=><th key={i}>{h}</th>)}</tr></thead>
+              <table><thead><tr>{["#","OPENED","CLOSED","PAIR","SYS","TF","DIR","SETUP","ENTRY TYPE","SCORE","READY","3SCR","R:R","RESULT","P&L","OVN FIN","NET P&L","EXIT REASON","VOL","NEWS","RULES","TAGS","WEEKLY","DAILY","ENTRY","EXIT",""].map((h,i)=><th key={i}>{h}</th>)}</tr></thead>
               <tbody>{arr.map((t,i)=>{const net=netD(t);const isSel=t.id===selId;const si=scoreInfo(t);return(
                 <tr key={t.id} ref={el=>{rowRefs.current[t.id]=el;}} onClick={()=>setSelId(t.id)}
                 style={isSel?{background:"#1a0f00",outline:"1px solid #ff8c00",outlineOffset:"-1px",cursor:"pointer"}:{cursor:"pointer"}}>
-                <td style={{color:isSel?"#ff8c00":"#333"}}>{isSel?"▸":arr.length-i}</td><td style={{color:"#555"}}>{t.date}</td>
+                <td style={{color:isSel?"#ff8c00":"#333"}}>{isSel?"▸":arr.length-i}</td><td style={{color:"#555"}}>{t.date}</td><td style={{color:"#555"}}>{t.closedDate||"—"}</td>
                 <td style={{color:"#ff8c00",fontWeight:"bold"}}>{t.pair}</td>
                 <td><SysBadge sys={t.tradingSystem}/></td>
                 <td style={{color:"#444"}}>{t.timeframe}</td>
@@ -1378,6 +1377,7 @@ const BLANK={date:today(),pair:"",session:"London",timeframe:"H1",direction:"Lon
                 <td style={{fontSize:9,color:"#ff8c00"}}>{t.tradingSystem==="Elder"?elderSetupLabel(t):(t.rhType||"").replace(" Long","↑").replace(" Short","↓")}</td>
                 <td><Badge type={t.entryType}/></td>
                 <td style={{color:scoreTone(si)}}>{si.score}/{si.max}</td>
+                <td style={{color:(+t.readiness)>=8?"#00cc44":(+t.readiness)>=6?"#ffaa33":t.readiness?"#cc2200":"#555"}}>{t.readiness?`${t.readiness}/10`:"—"}</td>
                 <td style={{color:t.tripleScreen==="3"?"#00cc44":t.tripleScreen==="2"?"#ffaa33":"#cc2200"}}>{t.tripleScreen||"--"}/3</td>
                 <td style={{color:t.rr&&+t.rr>=2?"#00cc44":t.rr&&+t.rr>0?"#ffaa33":"#888"}}>{t.rr?t.rr+"x":"--"}</td>
                 <td><span className={t.outcome}>{f2(+t.result||0)}R</span></td>
@@ -1499,35 +1499,36 @@ const BLANK={date:today(),pair:"",session:"London",timeframe:"H1",direction:"Lon
     );
   }
   function Analytics({trades, deposits}){
+    const closedTrades=trades.filter(isClosedTrade);
     const [tab,setTab]=useState("overview");
-    const mkBD=(keys,fn)=>keys.map(k=>{const arr=trades.filter(t=>fn(t)===k),w=arr.filter(t=>t.outcome==="win").length;return{label:k,n:arr.length,wr:arr.length?(w/arr.length*100).toFixed(0):null,r:totR(arr).toFixed(2)};}).filter(x=>x.n>0);
+    const mkBD=(keys,fn)=>keys.map(k=>{const arr=closedTrades.filter(t=>fn(t)===k),w=arr.filter(t=>t.outcome==="win").length;return{label:k,n:arr.length,wr:arr.length?(w/arr.length*100).toFixed(0):null,r:totR(arr).toFixed(2)};}).filter(x=>x.n>0);
     const DAYS=["MON","TUE","WED","THU","FRI"],MNTHS=["JAN","FEB","MAR","APR","MAY","JUN","JUL","AUG","SEP","OCT","NOV","DEC"];
-    const dayArr=i=>trades.filter(t=>{if(!t.date)return false;const d=new Date(t.date+"T12:00:00").getDay();return(d===0?6:d-1)===i;});
-    const mthArr=i=>trades.filter(t=>t.date&&new Date(t.date+"T12:00:00").getMonth()===i);
-    const years=[...new Set(trades.map(t=>t.date?.slice(0,4)).filter(Boolean))].sort();
-    const getWeeks=()=>{const m={};trades.forEach(t=>{if(!t.date)return;const d=new Date(t.date+"T12:00:00"),dy=d.getDay(),diff=d.getDate()-dy+(dy===0?-6:1),ws=new Date(new Date(d).setDate(diff)).toISOString().slice(0,10);if(!m[ws])m[ws]=[];m[ws].push(t);});return Object.entries(m).sort((a,b)=>b[0].localeCompare(a[0])).slice(0,12).reverse();};
-    const rulesData=["Yes","Partial","No"].map(v=>{const arr=trades.filter(t=>t.rules===v),w=arr.filter(t=>t.outcome==="win").length;return{label:v==="Yes"?"FOLLOWED":v==="Partial"?"PARTIAL":"BROKEN",n:arr.length,wr:arr.length?(w/arr.length*100).toFixed(1):null,r:totR(arr).toFixed(2),color:v==="Yes"?"#00cc44":v==="Partial"?"#ffaa33":"#cc2200"};});
-    const monthMap={};trades.forEach(t=>{if(!t.date)return;const m=t.date.slice(0,7);if(!monthMap[m])monthMap[m]={n:0,w:0,r:0,pnl:0};monthMap[m].n++;if(t.outcome==="win")monthMap[m].w++;monthMap[m].r+=+t.result||0;monthMap[m].pnl+=netD(t);});
-    const bySystem=mkBD(SYSTEMS,t=>t.tradingSystem);
+    const dayArr=i=>closedTrades.filter(t=>{if(!(t.closedDate||t.date))return false;const d=new Date((t.closedDate||t.date)+"T12:00:00").getDay();return(d===0?6:d-1)===i;});
+    const mthArr=i=>closedTrades.filter(t=>(t.closedDate||t.date)&&new Date((t.closedDate||t.date)+"T12:00:00").getMonth()===i);
+    const years=[...new Set(closedTrades.map(t=>(t.closedDate||t.date)?.slice(0,4)).filter(Boolean))].sort();
+    const getWeeks=()=>{const m={};closedTrades.forEach(t=>{if(!(t.closedDate||t.date))return;const d=new Date((t.closedDate||t.date)+"T12:00:00"),dy=d.getDay(),diff=d.getDate()-dy+(dy===0?-6:1),ws=new Date(new Date(d).setDate(diff)).toISOString().slice(0,10);if(!m[ws])m[ws]=[];m[ws].push(t);});return Object.entries(m).sort((a,b)=>b[0].localeCompare(a[0])).slice(0,12).reverse();};
+    const rulesData=["Yes","Partial","No"].map(v=>{const arr=closedTrades.filter(t=>t.rules===v),w=arr.filter(t=>t.outcome==="win").length;return{label:v==="Yes"?"FOLLOWED":v==="Partial"?"PARTIAL":"BROKEN",n:arr.length,wr:arr.length?(w/arr.length*100).toFixed(1):null,r:totR(arr).toFixed(2),color:v==="Yes"?"#00cc44":v==="Partial"?"#ffaa33":"#cc2200"};});
+    const monthMap={};closedTrades.forEach(t=>{if(!(t.closedDate||t.date))return;const m=(t.closedDate||t.date).slice(0,7);if(!monthMap[m])monthMap[m]={n:0,w:0,r:0,pnl:0};monthMap[m].n++;if(t.outcome==="win")monthMap[m].w++;monthMap[m].r+=+t.result||0;monthMap[m].pnl+=netD(t);});
+    const bySystem=[...SYSTEMS.map(sys=>{const arr=closedTrades.filter(t=>(t.tradingSystem||"Joe Ross")===sys),w=arr.filter(t=>t.outcome==="win").length;return{label:sys,n:arr.length,wr:arr.length?(w/arr.length*100).toFixed(1):null,r:totR(arr).toFixed(2)};}),(()=>{const arr=closedTrades,w=arr.filter(t=>t.outcome==="win").length;return{label:"OVERALL",n:arr.length,wr:arr.length?(w/arr.length*100).toFixed(1):null,r:totR(arr).toFixed(2)};})()];
     const TABS=[["overview","OVERVIEW"],["system","BY SYSTEM"],["heatmap","HEATMAP"],["rules","RULES"],["exits","EXITS"],["rolling","ROLLING EXP"]];
     return(
       <div>
       <div className="tabrow">{TABS.map(([id,l])=>(<button key={id} className={"tb"+(tab===id?" on":"")} onClick={()=>setTab(id)}>{l}</button>))}</div>
       {tab==="overview"&&(<div><div className="kgrid" style={{marginBottom:1}}>
-      <Kpi l="CLOSED TRADES" v={trades.length} c="#ff8c00"/>
-      <Kpi l="WIN RATE" v={(wRate(trades)*100).toFixed(1)+"%"} c={wRate(trades)>=.5?"#00cc44":"#cc2200"}/>
-      <Kpi l="TOTAL R" v={f2(totR(trades))+"R"} c={totR(trades)>=0?"#00cc44":"#cc2200"}/>
-      <Kpi l="EXPECTANCY" v={expectancy(trades)+"R"} c={+expectancy(trades)>=0?"#00cc44":"#cc2200"}/>
-      <Kpi l="PROFIT FACTOR" v={profitFactor(trades)===Infinity?"∞":profitFactor(trades).toFixed(2)} c={profitFactor(trades)>=1.5?"#00cc44":profitFactor(trades)>=1?"#ffaa33":"#cc2200"}/>
-      <Kpi l="MAX DRAWDOWN" v={f2(maxDD(trades))+"R"} c="#cc2200"/>
-      </div><div className="panel" style={{marginBottom:1}}><div className="ph">BY SESSION</div><BT rows={mkBD(SESSIONS,t=>t.session)}/></div><div className="panel" style={{marginBottom:1}}><div className="ph">EQUITY CURVE</div><Sparkline trades={trades} deposits={deposits||[]}/></div><div className="panel"><div className="ph">MONTHLY</div><table><thead><tr>{["MONTH","N","WIN%","TOTAL R","NET P&L"].map(h=><th key={h}>{h}</th>)}</tr></thead><tbody>{Object.entries(monthMap).sort((a,b)=>b[0].localeCompare(a[0])).map(([m,d])=>(<tr key={m}><td style={{color:"#ff8c00",fontWeight:"bold"}}>{m}</td><td>{d.n}</td><td style={{color:d.n&&d.w/d.n>=.5?"#00cc44":"#cc2200"}}>{d.n?(d.w/d.n*100).toFixed(0)+"%":"--"}</td><td style={{color:d.r>=0?"#00cc44":"#cc2200"}}>{f2(d.r)}R</td><td style={{color:d.pnl>=0?"#00cc44":"#cc2200"}}>{d.pnl?fPnl(d.pnl):"--"}</td></tr>))}</tbody></table></div></div>)}
-      {tab==="system"&&(<div><div className="panel" style={{marginBottom:1}}><div className="ph">JOE ROSS vs ELDER</div><BT rows={bySystem}/></div><div className="g2" style={{marginBottom:1}}><div className="panel"><div className="ph">BY ELDER STRATEGY</div><BT rows={mkBD(ELDER_STRATS,t=>t.elderStrategy)}/></div><div className="panel"><div className="ph">BY MARKET STATE</div><BT rows={mkBD(MARKET_STATES,t=>t.marketState)}/></div></div><div className="g2" style={{marginBottom:1}}><div className="panel"><div className="ph">BY Rh TYPE (JOE ROSS)</div><BT rows={mkBD(RH_TYPES,t=>t.rhType).filter(r=>r.label!=="None")}/></div><div className="panel"><div className="ph">BY DAILY IMPULSE COLOUR (ELDER / HYBRID)</div><BT rows={mkBD(["Green","Red","Blue"],t=>impColor(dailyImp(t)))}/></div></div><div className="panel"><div className="ph">BY PIVOT WIDTH (JOE ROSS)</div><BT rows={mkBD(PIVOT_W,t=>t.pivotWidth)} colorFn={l=>l==="Tight"?"#00cc44":l==="Wide"?"#cc2200":null}/></div></div>)}
-      {tab==="heatmap"&&(<div><div className="panel" style={{marginBottom:1}}><div className="ph">DAY OF WEEK</div><div style={{display:"grid",gridTemplateColumns:"repeat(5,1fr)",gap:4}}>{DAYS.map((d,i)=>(<HeatCell key={d} label={d} arr={dayArr(i)}/>))}</div></div><div className="panel" style={{marginBottom:1}}><div className="ph">CALENDAR MONTH</div><div style={{display:"grid",gridTemplateColumns:"repeat(6,1fr)",gap:4}}>{MNTHS.map((m,i)=>(<HeatCell key={m} label={m} arr={mthArr(i)}/>))}</div></div><div className="panel" style={{marginBottom:1}}><div className="ph">BY YEAR</div>{!years.length?<div style={{color:"#333",fontSize:10}}>NO DATA</div>:<div style={{display:"grid",gridTemplateColumns:"repeat(auto-fill,minmax(120px,1fr))",gap:4}}>{years.map(y=>(<HeatCell key={y} label={y} arr={trades.filter(t=>t.date?.startsWith(y))}/>))}</div>}</div><div className="panel"><div className="ph">WEEKLY (LAST 12 WEEKS)</div>{!getWeeks().length?<div style={{color:"#333",fontSize:10}}>NO DATA</div>:<div style={{display:"grid",gridTemplateColumns:"repeat(auto-fill,minmax(80px,1fr))",gap:4}}>{getWeeks().map(([wk,arr])=>(<HeatCell key={wk} label={wk.slice(5)} arr={arr}/>))}</div>}</div></div>)}
+      <Kpi l="CLOSED TRADES" v={closedTrades.length} c="#ff8c00"/>
+      <Kpi l="WIN RATE" v={(wRate(closedTrades)*100).toFixed(1)+"%"} c={wRate(closedTrades)>=.5?"#00cc44":"#cc2200"}/>
+      <Kpi l="TOTAL R" v={f2(totR(closedTrades))+"R"} c={totR(closedTrades)>=0?"#00cc44":"#cc2200"}/>
+      <Kpi l="EXPECTANCY" v={expectancy(closedTrades)+"R"} c={+expectancy(closedTrades)>=0?"#00cc44":"#cc2200"}/>
+      <Kpi l="PROFIT FACTOR" v={profitFactor(closedTrades)===Infinity?"∞":profitFactor(closedTrades).toFixed(2)} c={profitFactor(closedTrades)>=1.5?"#00cc44":profitFactor(closedTrades)>=1?"#ffaa33":"#cc2200"}/>
+      <Kpi l="MAX DRAWDOWN" v={f2(maxDD(closedTrades))+"R"} c="#cc2200"/>
+      </div><div className="panel" style={{marginBottom:1}}><div className="ph">BY SESSION</div><BT rows={mkBD(SESSIONS,t=>t.session)}/></div><div className="panel" style={{marginBottom:1}}><div className="ph">EQUITY CURVE</div><Sparkline trades={closedTrades} deposits={deposits||[]}/></div><div className="panel"><div className="ph">MONTHLY</div><table><thead><tr>{["MONTH","N","WIN%","TOTAL R","NET P&L"].map(h=><th key={h}>{h}</th>)}</tr></thead><tbody>{Object.entries(monthMap).sort((a,b)=>b[0].localeCompare(a[0])).map(([m,d])=>(<tr key={m}><td style={{color:"#ff8c00",fontWeight:"bold"}}>{m}</td><td>{d.n}</td><td style={{color:d.n&&d.w/d.n>=.5?"#00cc44":"#cc2200"}}>{d.n?(d.w/d.n*100).toFixed(0)+"%":"--"}</td><td style={{color:d.r>=0?"#00cc44":"#cc2200"}}>{f2(d.r)}R</td><td style={{color:d.pnl>=0?"#00cc44":"#cc2200"}}>{d.pnl?fPnl(d.pnl):"--"}</td></tr>))}</tbody></table></div></div>)}
+      {tab==="system"&&(<div><div className="panel" style={{marginBottom:1}}><div className="ph">SYSTEMS + OVERALL — CLOSED TRADES</div><div className="g2">{[...SYSTEMS.map(sys=>({label:sys,arr:closedTrades.filter(t=>(t.tradingSystem||"Joe Ross")===sys)})),{label:"OVERALL",arr:closedTrades}].map(({label,arr})=>{const pf=profitFactor(arr);return <div key={label} style={{padding:10,borderBottom:"1px solid #111"}}><div style={{fontSize:10,letterSpacing:1,color:label==="OVERALL"?"#fff":"#ff8c00",marginBottom:6}}>{label.toUpperCase()} · {arr.length} TRADES</div><div style={{fontSize:9,color:"#555",lineHeight:2}}>WIN RATE <b style={{color:wRate(arr)>=.5?"#00cc44":"#cc2200"}}>{(wRate(arr)*100).toFixed(1)}%</b><br/>TOTAL R <b style={{color:totR(arr)>=0?"#00cc44":"#cc2200"}}>{f2(totR(arr))}R</b><br/>EXPECTANCY <b>{expectancy(arr)}R</b><br/>PROFIT FACTOR <b>{pf===Infinity?"∞":pf.toFixed(2)}</b><br/>MAX DRAWDOWN <b style={{color:"#cc2200"}}>{f2(maxDD(arr))}R</b></div></div>})}</div><div style={{marginTop:8}}><BT rows={bySystem}/></div></div><div className="g2" style={{marginBottom:1}}><div className="panel"><div className="ph">BY ELDER STRATEGY</div><BT rows={mkBD(ELDER_STRATS,t=>t.elderStrategy)}/></div><div className="panel"><div className="ph">BY MARKET STATE</div><BT rows={mkBD(MARKET_STATES,t=>t.marketState)}/></div></div><div className="g2" style={{marginBottom:1}}><div className="panel"><div className="ph">BY Rh TYPE (JOE ROSS)</div><BT rows={mkBD(RH_TYPES,t=>t.rhType).filter(r=>r.label!=="None")}/></div><div className="panel"><div className="ph">BY DAILY IMPULSE COLOUR (ELDER / HYBRID)</div><BT rows={mkBD(["Green","Red","Blue"],t=>impColor(dailyImp(t)))}/></div></div><div className="panel"><div className="ph">BY PIVOT WIDTH (JOE ROSS)</div><BT rows={mkBD(PIVOT_W,t=>t.pivotWidth)} colorFn={l=>l==="Tight"?"#00cc44":l==="Wide"?"#cc2200":null}/></div></div>)}
+      {tab==="heatmap"&&(<div><div className="panel" style={{marginBottom:1}}><div className="ph">DAY OF WEEK</div><div style={{display:"grid",gridTemplateColumns:"repeat(5,1fr)",gap:4}}>{DAYS.map((d,i)=>(<HeatCell key={d} label={d} arr={dayArr(i)}/>))}</div></div><div className="panel" style={{marginBottom:1}}><div className="ph">CALENDAR MONTH</div><div style={{display:"grid",gridTemplateColumns:"repeat(6,1fr)",gap:4}}>{MNTHS.map((m,i)=>(<HeatCell key={m} label={m} arr={mthArr(i)}/>))}</div></div><div className="panel" style={{marginBottom:1}}><div className="ph">BY YEAR</div>{!years.length?<div style={{color:"#333",fontSize:10}}>NO DATA</div>:<div style={{display:"grid",gridTemplateColumns:"repeat(auto-fill,minmax(120px,1fr))",gap:4}}>{years.map(y=>(<HeatCell key={y} label={y} arr={closedTrades.filter(t=>(t.closedDate||t.date)?.startsWith(y))}/>))}</div>}</div><div className="panel"><div className="ph">WEEKLY (LAST 12 WEEKS)</div>{!getWeeks().length?<div style={{color:"#333",fontSize:10}}>NO DATA</div>:<div style={{display:"grid",gridTemplateColumns:"repeat(auto-fill,minmax(80px,1fr))",gap:4}}>{getWeeks().map(([wk,arr])=>(<HeatCell key={wk} label={wk.slice(5)} arr={arr}/>))}</div>}</div></div>)}
       {tab==="rules"&&(<div><div className="g3" style={{marginBottom:1}}>{rulesData.map(g=>(<div key={g.label} className="panel"><div className="ph">{g.label}</div>{g.n===0?<div style={{color:"#333",fontSize:10}}>NO DATA</div>:<div><div style={{fontSize:28,fontWeight:"bold",color:g.color,marginBottom:4}}>{g.wr}%</div><div style={{fontSize:9,color:"#444"}}>WIN RATE</div><div style={{height:1,background:"#111",margin:"8px 0"}}/><div style={{fontSize:13,color:+g.r>=0?"#00cc44":"#cc2200"}}>{f2(g.r)}R</div><div style={{fontSize:9,color:"#444",marginTop:4}}>{g.n} TRADES</div></div>}</div>))}</div><div className="panel"><div className="ph">FULL BREAKDOWN</div><BT rows={rulesData.filter(r=>r.n>0)} colorFn={l=>l==="FOLLOWED"?"#00cc44":l==="BROKEN"?"#cc2200":"#ffaa33"}/></div></div>)}
       {tab==="exits"&&(()=>{
         const sr=(label,arr)=>{const w=arr.filter(t=>t.outcome==="win").length;return{label,n:arr.length,wr:arr.length?(w/arr.length*100).toFixed(0):null,r:totR(arr).toFixed(2)};};
-        const catRows=[["PLANNED","Planned"],["SIGNAL","Signal"],["NEGATIVE","Negative"]].map(([k,l])=>sr(l,trades.filter(t=>exitCat(t.exitReason)===k))).filter(x=>x.n>0);
-        const oldE=trades.filter(t=>t.exitReason&&!exitCat(t.exitReason)),noE=trades.filter(t=>!t.exitReason);
+        const catRows=[["PLANNED","Planned"],["SIGNAL","Signal"],["NEGATIVE","Negative"]].map(([k,l])=>sr(l,closedTrades.filter(t=>exitCat(t.exitReason)===k))).filter(x=>x.n>0);
+        const oldE=closedTrades.filter(t=>t.exitReason&&!exitCat(t.exitReason)),noE=closedTrades.filter(t=>!t.exitReason);
         if(oldE.length)catRows.push(sr("(Old entries, unclassified)",oldE));
         if(noE.length)catRows.push(sr("(Not logged)",noE));
         const reasonRows=mkBD(EXIT_REASONS,t=>exitKey(t.exitReason));
@@ -1550,7 +1551,7 @@ const BLANK={date:today(),pair:"",session:"London",timeframe:"H1",direction:"Lon
         </div>
         </div>);
       })()}
-      {tab==="rolling"&&<RollingExpectancy trades={trades}/>}
+      {tab==="rolling"&&<RollingExpectancy trades={closedTrades}/>}
       </div>
     );
   }
@@ -1719,13 +1720,14 @@ const BLANK={date:today(),pair:"",session:"London",timeframe:"H1",direction:"Lon
   function Watchlist({watch,saveWatch,journalBalance,onOpenTrade,showToast}){
     const rows=watch.rows||[];
     const [newPair,setNewPair]=useState("");
+    const [newTimeframeSet,setNewTimeframeSet]=useState(WATCH_TIMEFRAME_SETS[0]);
     const equity=+watch.equity>0?+watch.equity:(journalBalance>0?journalBalance:0);
     const upd=(id,k,v)=>saveWatch({...watch,rows:rows.map(r=>r.id===id?{...r,[k]:v}:r)});
     const add=()=>{
       const pair=newPair.toUpperCase().replace(/[^A-Z]/g,"");
       if(!pair){showToast("ENTER A PAIR");return;}
       if(rows.some(r=>r.pair===pair)){showToast("ALREADY ON THE LIST");return;}
-      saveWatch({...watch,rows:[...rows,{id:Date.now()+Math.random(),pair,side:"",wImp:"",dImp:"",stoch:"",status:"Waiting",trigger:"",stop:"",target:"",next:"",notes:""}]});
+      saveWatch({...watch,rows:[...rows,{id:Date.now()+Math.random(),pair,timeframeSet:newTimeframeSet,side:"",wImp:"",dImp:"",stoch:"",status:"Waiting",trigger:"",stop:"",target:"",next:"",notes:""}]});
       setNewPair("");
     };
     const del=id=>saveWatch({...watch,rows:rows.filter(r=>r.id!==id)});
@@ -1744,9 +1746,10 @@ const BLANK={date:today(),pair:"",session:"London",timeframe:"H1",direction:"Lon
       </div>
       <div className="panel">
       <div className="ph">WATCHLIST — FX PAIRS ONLY</div>
-      <div style={{fontSize:9,color:"#555",marginBottom:8,lineHeight:1.5}}>Four to six pairs. Elder trims to five or six and says to learn on a few lines first (Ch. 56); more than six is hard to review in 15 minutes, which is my guideline. Set the reference lines from the 5% rule on each pair's own chart (Ch. 25).</div>
+      <div style={{fontSize:9,color:"#555",marginBottom:8,lineHeight:1.5}}>Assign each pair to a three-screen stack: Weekly / Daily / 4hr, Daily / 4hr / 1hr, or 4hr / 1hr / 15min. The first screen sets direction; the second tracks impulse and Stochastic; the third is the entry timeframe.</div>
       <div className="frow">
       <div><label className="fl">ADD A PAIR</label><input value={newPair} onChange={e=>setNewPair(e.target.value)} onKeyDown={e=>e.key==="Enter"&&add()} placeholder="EURUSD"/></div>
+      <div><label className="fl">TIMEFRAME STACK</label><select value={newTimeframeSet} onChange={e=>setNewTimeframeSet(e.target.value)}>{WATCH_TIMEFRAME_SETS.map(o=><option key={o}>{o}</option>)}</select></div>
       <div><label className="fl">ACCOUNT EQUITY ($) — FROM YOUR BROKER APP</label><input type="number" step="any" value={watch.equity||""} onChange={e=>saveWatch({...watch,equity:e.target.value})} placeholder={journalBalance>0?"blank = journal balance $"+journalBalance.toFixed(2):"enter your equity"}/></div>
       </div>
       <button className="btn bp" onClick={add}>ADD PAIR</button>
@@ -1765,20 +1768,22 @@ const BLANK={date:today(),pair:"",session:"London",timeframe:"H1",direction:"Lon
           <div style={{display:"flex",gap:8,alignItems:"center",flexWrap:"wrap",marginBottom:8}}>
           <span style={{fontSize:15,fontWeight:"bold",color:"#ff8c00"}}>{r.pair}</span>
           <span className="chip" style={{border:"1px solid "+chk.tone,color:chk.tone}}>{chk.state}</span>
+          <span className="chip" style={{border:"1px solid #333",color:"#aaa"}}>{watchFrames(r).join(" → ")}</span>
           {due&&<span className="chip" style={{border:"1px solid #ff8c00",color:"#ff8c00"}}>CHECK DUE</span>}
           <span style={{marginLeft:"auto",display:"flex",gap:4,alignItems:"center"}}><label className="fl" style={{margin:0}}>STATUS</label><select value={r.status} onChange={e=>upd(r.id,"status",e.target.value)} style={{width:"auto"}}>{WATCH_STATUS.map(o=><option key={o}>{o}</option>)}</select></span>
           </div>
           <div style={{fontSize:9,color:"#666",marginBottom:8}}>{chk.reasons[0]}</div>
+          <div style={{marginBottom:8}}><label className="fl">TIMEFRAME STACK</label><select value={r.timeframeSet||WATCH_TIMEFRAME_SETS[0]} onChange={e=>upd(r.id,"timeframeSet",e.target.value)}>{WATCH_TIMEFRAME_SETS.map(o=><option key={o}>{o}</option>)}</select></div>
           <div className="frow">
-          <div><label className="fl">WEEKLY SIDE</label>{S(r,"side",WATCH_SIDES)}</div>
-          <div><label className="fl">WEEKLY IMPULSE</label>{S(r,"wImp",WATCH_IMP)}</div>
-          <div><label className="fl">DAILY IMPULSE</label>{S(r,"dImp",WATCH_IMP)}</div>
-          <div><label className="fl">DAILY STOCHASTIC</label>{S(r,"stoch",WATCH_STOCH)}</div>
+          <div><label className="fl">DIRECTION ({watchFrames(r)[0]})</label>{S(r,"side",WATCH_SIDES)}</div>
+          <div><label className="fl">IMPULSE ({watchFrames(r)[0]})</label>{S(r,"wImp",WATCH_IMP)}</div>
+          <div><label className="fl">IMPULSE ({watchFrames(r)[1]})</label>{S(r,"dImp",WATCH_IMP)}</div>
+          <div><label className="fl">STOCHASTIC ({watchFrames(r)[1]})</label>{S(r,"stoch",WATCH_STOCH)}</div>
           </div>
           <div className="frow">
           <div><label className="fl">TRIGGER</label><input type="number" step="any" value={r.trigger} onChange={e=>upd(r.id,"trigger",e.target.value)}/></div>
           <div><label className="fl">STOP</label><input type="number" step="any" value={r.stop} onChange={e=>upd(r.id,"stop",e.target.value)}/></div>
-          <div><label className="fl">TARGET (WEEKLY CHART)</label><input type="number" step="any" value={r.target} onChange={e=>upd(r.id,"target",e.target.value)}/></div>
+          <div><label className="fl">TARGET ({watchFrames(r)[0].toUpperCase()} CHART)</label><input type="number" step="any" value={r.target} onChange={e=>upd(r.id,"target",e.target.value)}/></div>
           <div><label className="fl">NEXT CHECK</label><input type="date" value={r.next||""} onChange={e=>upd(r.id,"next",e.target.value)}/></div>
           </div>
           {(plan.rr!==null||size)&&(
@@ -1791,7 +1796,7 @@ const BLANK={date:today(),pair:"",session:"London",timeframe:"H1",direction:"Lon
           {warn.map((w,i)=>(<div key={i} style={{fontSize:9,color:"#ff8877",marginBottom:2}}>⚠ {w}</div>))}
           <div style={{marginTop:6}}><label className="fl">NOTES</label><input value={r.notes||""} onChange={e=>upd(r.id,"notes",e.target.value)} placeholder="what you're waiting for"/></div>
           <div style={{display:"flex",gap:6,marginTop:8}}>
-          <button className="btn bp" disabled={!dir} onClick={()=>onOpenTrade(watchDraft(r,size&&size.units))} title={dir?"":"Set a weekly side first"}>OPEN AS TRADE</button>
+          <button className="btn bp" disabled={!dir} onClick={()=>onOpenTrade(watchDraft(r,size&&size.units))} title={dir?"":"Set the higher timeframe direction first"}>OPEN AS TRADE</button>
           <button className="btn bd" onClick={()=>del(r.id)}>REMOVE</button>
           </div>
           </div>
