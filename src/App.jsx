@@ -606,20 +606,22 @@ const tradeFormFromRecord=t=>{
   }
 
   /* Trade performance curve. USD mode is realized trade P&L, independent of deposits. */
-  function Sparkline({trades,mode="R",onModeChange}){
+  function Sparkline({trades,deposits=[],mode:controlledMode,onModeChange}){
     const [maPer,setMaPer]=useState(10);
+    const [localMode,setLocalMode]=useState("R");
+    const mode=controlledMode||localMode,chooseMode=m=>onModeChange?onModeChange(m):setLocalMode(m);
     const tradePts=[...trades].sort((a,b)=>tradeStatDate(a).localeCompare(tradeStatDate(b)));
-    let cum=0;
-    const pts=tradePts.map(t=>{cum+=mode==="R"?(+t.result||0):netD(t);return{date:tradeStatDate(t),v:cum};});
+    let cum=0,peak=0;
+    const pts=tradePts.map(t=>{cum+=mode==="USD"?netD(t):(+t.result||0);if(mode==="DD")peak=Math.max(peak,cum);return{date:tradeStatDate(t),v:mode==="DD"?cum-peak:cum};});
     if(!pts.length)return(<div style={{color:"#748291",fontSize:10,padding:20,textAlign:"center"}}>NO CLOSED TRADES IN THIS SCOPE</div>);
     const ma=pts.map((_,i)=>i<maPer-1?null:pts.slice(i-maPer+1,i+1).reduce((s,p)=>s+p.v,0)/maPer);
     const vals=pts.map(p=>p.v);
     const allV=[...vals,...ma.filter(v=>v!==null)];
-    const W=440,H=88,p=6,mn=Math.min(...allV),mx=Math.max(...allV),rng=mx-mn||1;
+    const W=440,H=88,p=6,rawMin=Math.min(...allV),rawMax=Math.max(...allV),mn=rawMin===rawMax?rawMin-1:rawMin,mx=rawMin===rawMax?rawMax+1:rawMax,rng=mx-mn||1;
     const sx=i=>pts.length===1?W/2:p+i/(pts.length-1)*(W-p*2),sy=v=>p+(mx-v)/rng*(H-p*2);
     const eq=vals.map((v,i)=>(i?"L":"M")+sx(i).toFixed(1)+","+sy(v).toFixed(1)).join(" ");
     const maPath=ma.reduce((acc,v,i)=>v===null?acc:acc+(acc===""?"M":"L")+sx(i).toFixed(1)+","+sy(v).toFixed(1),"");
-    const unit=mode==="R"?"R":"$",lc=vals[vals.length-1]>=0?"#58c99a":"#ed7070";
+    const unit=mode==="USD"?"$":"R",lc=vals[vals.length-1]>=0?"#58c99a":"#ed7070";
     const lastE=vals[vals.length-1],lastMA=ma[ma.length-1];
     const aboveMA=lastMA!==null&&lastE>lastMA;
     const prevMA=lastMA!==null?ma.slice(0,-1).filter(v=>v!==null):[];
@@ -630,16 +632,21 @@ const tradeFormFromRecord=t=>{
     })():null;
     const firstDate=pts[0]?.date||"";
     const lastDate=pts[pts.length-1]?.date||"";
-    const showValue=v=>mode==="R"?`${v>=0?"+":""}${v.toFixed(2)}R`:fPnl(v);
+    const depMarkers=deposits.filter(d=>d.date>=firstDate&&d.date<=lastDate).map(d=>{
+      let nearestIdx=0;for(let i=0;i<pts.length;i++){if(pts[i].date<=d.date)nearestIdx=i;}
+      return{x:sx(nearestIdx),amount:d.amount,type:d.type,date:d.date};
+    });
+    const showValue=v=>mode==="USD"?fPnl(v):`${v>=0?"+":""}${v.toFixed(2)}R`;
     return(
       <div>
       <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:3}}>
       <div style={{display:"flex",gap:10,fontSize:10}}>
-      <span style={{color:lc}}>■ {mode==="R"?"CUMULATIVE R":"NET TRADE P&L ($)"}</span>
+      <span style={{color:lc}}>■ {mode==="R"?"CUMULATIVE R":mode==="USD"?"NET TRADE P&L ($)":"DRAWDOWN FROM PEAK (R)"}</span>
       <span style={{color:"rgba(255,255,255,0.5)"}}>— MA({maPer})</span>
+      {depMarkers.length>0&&<span style={{color:"#6db6e8"}}>│ CAPITAL EVENTS</span>}
       </div>
       <div style={{display:"flex",gap:3}}>
-      {["R","USD"].map(m=><button key={m} onClick={()=>onModeChange(m)} style={{padding:"1px 6px",border:"1px solid "+(mode===m?"#aaa":"#222"),background:"transparent",color:mode===m?"#fff":"#555",fontSize:10,cursor:"pointer",fontFamily:"monospace"}}>{m==="R"?"R":"$ P&L"}</button>)}
+      {["R","USD","DD"].map(m=><button key={m} onClick={()=>chooseMode(m)} style={{padding:"1px 6px",border:"1px solid "+(mode===m?"#aaa":"#222"),background:"transparent",color:mode===m?"#fff":"#555",fontSize:10,cursor:"pointer",fontFamily:"monospace"}}>{m==="R"?"R":m==="USD"?"$ P&L":"DD"}</button>)}
       {[5,10,20].map(n=>(<button key={n} onClick={()=>setMaPer(n)} style={{padding:"1px 6px",border:"1px solid "+(maPer===n?"#aaa":"#222"),background:"transparent",color:maPer===n?"#fff":"#444",fontSize:10,cursor:"pointer",fontFamily:"monospace"}}>{n}</button>))}
       </div>
       </div>
@@ -649,6 +656,7 @@ const tradeFormFromRecord=t=>{
       <path d={eq+" L"+sx(pts.length-1)+","+H+" L"+sx(0)+","+H+" Z"} fill={`url(#sg-${mode})`}/>
       <path d={eq} fill="none" stroke={lc} strokeWidth="1.5"/>
       {maPath&&<path d={maPath} fill="none" stroke="rgba(255,255,255,0.55)" strokeWidth="1.2"/>}
+      {depMarkers.map((d,i)=><g key={i}><line x1={d.x} y1={0} x2={d.x} y2={H} stroke={d.type==="Withdrawal"?"#cc4400":"#6db6e8"} strokeWidth="1" strokeDasharray="3,2" opacity="0.7"/><circle cx={d.x} cy={5} r="3" fill={d.type==="Withdrawal"?"#cc4400":"#6db6e8"}/></g>)}
       <circle cx={sx(pts.length-1)} cy={sy(lastE)} r="3" fill={lc}/>
       {lastMA!==null&&<circle cx={sx(pts.length-1)} cy={sy(lastMA)} r="2.5" fill="rgba(255,255,255,0.6)"/>}
       {lastMA!==null&&<line x1={sx(pts.length-1)} y1={Math.min(sy(lastE),sy(lastMA))} x2={sx(pts.length-1)} y2={Math.max(sy(lastE),sy(lastMA))} stroke={aboveMA?"#58c99a":"#ed7070"} strokeWidth="1" strokeDasharray="2,2"/>}
@@ -832,9 +840,9 @@ const tradeFormFromRecord=t=>{
       <span style={{color:"#efbb62"}}>{clock.toTimeString().slice(0,8)}</span>
       {dayBreach&&<span style={{color:"#ff2200",fontWeight:"bold"}}>DAY LIMIT HIT</span>}
       {monBreach&&<span style={{color:"#ff0000",fontWeight:"bold"}}>MONTH LIMIT — STOP</span>}
-      {totalDeposited>0&&<span style={{color:"#6db6e8",fontSize:10}}>DEP <span style={{fontWeight:"bold"}}>${totalDeposited.toLocaleString(undefined,{minimumFractionDigits:0,maximumFractionDigits:0})}</span></span>}
-      {totalBonus>0&&<span style={{color:"#00ffaa",fontSize:10}}>BONUS <span style={{fontWeight:"bold"}}>${totalBonus.toLocaleString(undefined,{minimumFractionDigits:0,maximumFractionDigits:0})}</span></span>}
-      {netPnlDollar!==0&&<span style={{color:netPnlDollar>=0?"#58c99a":"#ed7070",fontSize:10}}>P&L {fPnl(netPnlDollar)}</span>}
+      {totalDeposited>0&&<span style={{color:"#6db6e8",fontSize:10}}>ALL DEP <span style={{fontWeight:"bold"}}>${totalDeposited.toLocaleString(undefined,{minimumFractionDigits:0,maximumFractionDigits:0})}</span></span>}
+      {totalBonus>0&&<span style={{color:"#00ffaa",fontSize:10}}>ALL BONUS <span style={{fontWeight:"bold"}}>${totalBonus.toLocaleString(undefined,{minimumFractionDigits:0,maximumFractionDigits:0})}</span></span>}
+      {netPnlDollar!==0&&<span style={{color:netPnlDollar>=0?"#58c99a":"#ed7070",fontSize:10}}>ALL P&L {fPnl(netPnlDollar)}</span>}
       <span style={{marginLeft:"auto",display:"flex",gap:8,alignItems:"center",flexWrap:"wrap"}}>
       {accounts.map(a=>(<button key={a} onClick={()=>setAccount(a)} style={{padding:"1px 7px",border:"1px solid "+(a===account?"#f2a447":"#222"),background:a===account?"#1a0800":"transparent",color:a===account?"#ffd39a":"#9aa7b4",fontSize:10,cursor:"pointer",fontFamily:"monospace"}}>{a}</button>))}
       <input value={newAcc} onChange={e=>setNewAcc(e.target.value)} onKeyDown={e=>e.key==="Enter"&&addAccount()} placeholder="+ACC" style={{width:55,padding:"1px 4px",fontSize:10}}/>
@@ -866,95 +874,170 @@ const tradeFormFromRecord=t=>{
   function acKey(a){return"acc:"+a.replace(/\s+/g,"_");}
 
   /* DASHBOARD */
-  function Dashboard({trades,goals,mTrades,deposits}){
-    const closedTrades=trades.filter(isClosedTrade);
-    const wins=closedTrades.filter(t=>t.outcome==="win").length,losses=closedTrades.filter(t=>t.outcome==="loss").length;
-    const wr=(wRate(closedTrades)*100).toFixed(1),tr=totR(closedTrades).toFixed(2),dd=maxDD(closedTrades).toFixed(2);
-    const netPnl=closedTrades.reduce((s,t)=>s+netD(t),0),ex=expectancy(closedTrades);
-    const pf=profitFactor(closedTrades);
+  function Dashboard({trades,goals,deposits,settings,onOpenLog}){
+    const [period,setPeriod]=useState("all"),[systemFilter,setSystemFilter]=useState("All"),[stackFilter,setStackFilter]=useState("All"),[equityMode,setEquityMode]=useState("R");
+    const todayKey=today(),[year,month,day]=todayKey.split("-").map(Number);
+    const periodStart=(()=>{
+      if(period==="all")return "";
+      if(period==="30d")return new Date(Date.UTC(year,month-1,day-29)).toISOString().slice(0,10);
+      const startMonth=period==="quarter"?Math.floor((month-1)/3)*3:period==="year"?0:month-1;
+      return new Date(Date.UTC(year,startMonth,1)).toISOString().slice(0,10);
+    })();
+    const periodNames={"30d":"LAST 30 DAYS",month:"THIS MONTH",quarter:"THIS QUARTER",year:"THIS YEAR",all:"ALL HISTORY"};
+    const systemOf=t=>t.tradingSystem||"Joe Ross";
+    const stackOf=t=>WATCH_TIMEFRAME_SETS.includes(t.watchTimeframes)?t.watchTimeframes:stackForEntryTf(t.timeframe);
+    const categoryMatch=t=>(systemFilter==="All"||systemOf(t)===systemFilter)&&(stackFilter==="All"||stackOf(t)===stackFilter);
+    const inPeriod=d=>period==="all"||Boolean(d&&d>=periodStart&&d<=todayKey);
+    const periodClosed=trades.filter(t=>isClosedTrade(t)&&inPeriod(tradeStatDate(t)));
+    const scopedClosed=periodClosed.filter(categoryMatch);
+    const allOpenPositions=trades.filter(t=>!isClosedTrade(t));
+    const openPositions=allOpenPositions.filter(categoryMatch).sort((a,b)=>(b.date||"").localeCompare(a.date||""));
+    const allClosed=trades.filter(isClosedTrade);
+    const todayR=totR(allClosed.filter(t=>tradeStatDate(t)===todayKey));
+    const monthR=totR(allClosed.filter(t=>tradeStatDate(t).startsWith(monthNow())));
+    const dailyLimit=Math.max(0,+settings.dailyLimit||0),monthlyLimit=Math.max(0,+settings.monthlyLimit||0);
+    const monthScoped=allClosed.filter(t=>tradeStatDate(t).startsWith(monthNow())&&categoryMatch(t));
+    const winRate=scopedClosed.length?(wRate(scopedClosed)*100).toFixed(1)+"%":"--",hasResolvedOutcome=scopedClosed.some(t=>t.outcome==="win"||t.outcome==="loss");
+    const totalR=totR(scopedClosed),netPnl=scopedClosed.reduce((s,t)=>s+netD(t),0),exp=+expectancy(scopedClosed),pf=profitFactor(scopedClosed),drawdown=maxDD(scopedClosed);
+
+    const perfStats=arr=>{
+      const winArr=arr.filter(t=>t.outcome==="win"),lossArr=arr.filter(t=>t.outcome==="loss");
+      return {n:arr.length,resolved:winArr.length+lossArr.length,wr:arr.length?wRate(arr)*100:null,total:arr.length?totR(arr):null,exp:arr.length?+expectancy(arr):null,pf:profitFactor(arr),avgWin:winArr.length?totR(winArr)/winArr.length:null,avgLoss:lossArr.length?totR(lossArr)/lossArr.length:null,dd:arr.length?maxDD(arr):null};
+    };
+    const comparisonTable=(title,rows)=>(
+      <div className="panel">
+      <div className="ph">{title}</div>
+      <div style={{overflowX:"auto"}}><table><thead><tr>{["GROUP","N","WIN%","TOTAL R","EXPECTANCY","PF","AVG WIN","AVG LOSS","MAX DD"].map(h=><th key={h}>{h}</th>)}</tr></thead><tbody>
+      {rows.map(({label,arr})=>{const s=perfStats(arr),low=s.n>0&&s.n<15;return <tr key={label}>
+        <td style={{color:"#f2a447",fontSize:10,whiteSpace:"nowrap"}}>{label}</td>
+        <td style={{color:low?"#efbb62":"#9aa7b4"}}>{s.n}{low?"*":""}</td>
+        <td style={{color:s.wr===null?"#555":low?"#9aa7b4":s.wr>=50?"#58c99a":"#ed7070"}}>{s.wr===null?"--":s.wr.toFixed(1)+"%"}</td>
+        <td style={{color:s.total===null?"#555":low?"#9aa7b4":s.total>=0?"#58c99a":"#ed7070"}}>{s.total===null?"--":f2(s.total)+"R"}</td>
+        <td style={{color:s.exp===null?"#555":low?"#9aa7b4":s.exp>=0?"#58c99a":"#ed7070"}}>{s.exp===null?"--":f2(s.exp)+"R"}</td>
+        <td style={{color:!s.resolved?"#555":low?"#9aa7b4":s.pf>=1.5?"#58c99a":s.pf>=1?"#efbb62":"#ed7070"}}>{s.resolved?(s.pf===Infinity?"∞":s.pf.toFixed(2)):"--"}</td>
+        <td style={{color:s.avgWin===null?"#555":"#58c99a"}}>{s.avgWin===null?"--":f2(s.avgWin)+"R"}</td>
+        <td style={{color:s.avgLoss===null?"#555":"#ed7070"}}>{s.avgLoss===null?"--":f2(s.avgLoss)+"R"}</td>
+        <td style={{color:s.dd===null?"#555":"#ed7070"}}>{s.dd===null?"--":f2(s.dd)+"R"}</td>
+      </tr>;})}
+      </tbody></table></div>
+      {rows.some(({arr})=>arr.length>0&&arr.length<15)&&<div style={{fontSize:9,color:"#748291",marginTop:5}}>* Fewer than 15 closed trades; treat these figures as low-confidence.</div>}
+      </div>
+    );
+    const systemRows=SYSTEMS.filter(s=>systemFilter==="All"||systemFilter===s).map(s=>({label:s,arr:periodClosed.filter(t=>systemOf(t)===s&&(stackFilter==="All"||stackOf(t)===stackFilter))}));
+    const stackRows=WATCH_TIMEFRAME_SETS.filter(s=>stackFilter==="All"||stackFilter===s).map(s=>({label:s,arr:periodClosed.filter(t=>stackOf(t)===s&&(systemFilter==="All"||systemOf(t)===systemFilter))}));
+    const lossPanel=(label,realized,limit)=>{
+      const used=Math.max(0,-realized),remaining=Math.max(0,limit-used),pct=limit?Math.min(100,used/limit*100):0;
+      const color=!limit?"#748291":used>=limit?"#ed7070":pct>=70?"#efbb62":"#58c99a";
+      return <div style={{padding:10,border:"1px solid #26323e",borderRadius:5,background:"#10171e"}} key={label}>
+        <div style={{fontSize:10,color:"#9aa7b4",letterSpacing:1}}>{label}</div>
+        <div style={{fontSize:18,fontWeight:700,color,margin:"5px 0"}}>{f2(realized)}R <span style={{fontSize:10,fontWeight:400,color:"#748291"}}>closed net</span></div>
+        <div style={{height:5,background:"#202a34",borderRadius:3,overflow:"hidden"}}><div style={{width:pct+"%",height:"100%",background:color}}/></div>
+        <div style={{fontSize:9,color:"#9aa7b4",marginTop:5}}>{limit?`${f2(used)}R of ${f2(limit)}R loss limit used · ${f2(remaining)}R remaining`:"LOSS LIMIT NOT SET"}</div>
+      </div>;
+    };
     const totalDeposited=(deposits||[]).filter(d=>d.type==="Deposit").reduce((s,d)=>s+(+d.amount||0),0);
     const totalBonus=(deposits||[]).filter(d=>d.type==="Bonus").reduce((s,d)=>s+(+d.amount||0),0);
     const totalWithdrawn=(deposits||[]).filter(d=>d.type==="Withdrawal").reduce((s,d)=>s+(+d.amount||0),0);
     const netCapital=totalDeposited+totalBonus-totalWithdrawn;
-    const currentBalance=netCapital+netPnl;
+    const allNetPnl=allClosed.reduce((s,t)=>s+netD(t),0),currentBalance=netCapital+allNetPnl;
+    const usdBalance=n=>`${n<0?"−":""}$${Math.abs(n).toLocaleString(undefined,{minimumFractionDigits:2,maximumFractionDigits:2})}`;
+    const periodClosedSorted=[...scopedClosed].sort((a,b)=>tradeStatDate(b).localeCompare(tradeStatDate(a)));
+    const outcomeStream=[...scopedClosed].sort((a,b)=>tradeStatDate(a).localeCompare(tradeStatDate(b))).slice(-50);
+    const missingStopCount=allOpenPositions.filter(t=>!t.sl).length;
+    const periodText=period==="all"?"ALL DATES":`${periodStart} → ${todayKey}`;
 
-    const streak=(()=>{const s=[...closedTrades].sort((a,b)=>tradeStatDate(a).localeCompare(tradeStatDate(b)));if(!s.length)return{t:"none",n:0};const last=s[s.length-1].outcome;let c=0;for(let i=s.length-1;i>=0;i--){if(s[i].outcome===last)c++;else break;}return{t:last,n:c};})();
     return(
       <div>
-      <div className="kgrid" style={{marginBottom:1}}>
-      {[
-        ["TRADES",trades.length,"#f2a447"],
-        ["WINS",wins,"#58c99a"],
-        ["LOSSES",losses,"#ed7070"],
-        ["WIN RATE",wr+"%",+wr>=50?"#58c99a":"#ed7070"],
-        ["TOTAL R",f2(tr)+"R",+tr>=0?"#58c99a":"#ed7070"],
-           ["EXPECT.",ex+"R",+ex>=0?"#58c99a":"#ed7070"],
-           ["PROFIT FACTOR",pf===Infinity?"∞":pf.toFixed(2),pf>=1.5?"#58c99a":pf>=1?"#efbb62":"#ed7070"],
-           ["NET P&L",fPnl(netPnl),netPnl>=0?"#58c99a":"#ed7070"],
-           ["DEPOSITED","$"+totalDeposited.toLocaleString(undefined,{minimumFractionDigits:0,maximumFractionDigits:0}),"#6db6e8"],
-           ["BALANCE",currentBalance>=0?"$"+currentBalance.toLocaleString(undefined,{minimumFractionDigits:2,maximumFractionDigits:2}):"−$"+Math.abs(currentBalance).toLocaleString(undefined,{minimumFractionDigits:2,maximumFractionDigits:2}),currentBalance>=0?"#58c99a":"#ed7070"],
-           ["MAX DD",dd+"R","#ed7070"],
-           ["STREAK",streak.n+(streak.t==="win"?"W":streak.t==="loss"?"L":"—"),streak.t==="win"?"#58c99a":streak.t==="loss"?"#ed7070":"#444"],
-      ].map(([l,v,c])=>(<Kpi key={l} l={l} v={v} c={c}/>))}
+      <div className="panel" style={{marginBottom:8}}>
+        <div style={{display:"flex",alignItems:"center",gap:10,flexWrap:"wrap"}}>
+          <div style={{flex:1,minWidth:180}}><div className="ph" style={{marginBottom:2}}>PERFORMANCE SCOPE</div><div style={{fontSize:10,color:"#9aa7b4"}}>{scopedClosed.length} closed trades · {periodNames[period]} · {periodText}</div></div>
+          <div><label className="fl">PERIOD</label><select value={period} onChange={e=>setPeriod(e.target.value)} style={{width:"auto"}}>{[["30d","Last 30 days"],["month","This month"],["quarter","This quarter"],["year","This year"],["all","All history"]].map(([v,l])=><option key={v} value={v}>{l}</option>)}</select></div>
+          <div><label className="fl">SYSTEM</label><select value={systemFilter} onChange={e=>setSystemFilter(e.target.value)} style={{width:"auto"}}><option>All</option>{SYSTEMS.map(s=><option key={s}>{s}</option>)}</select></div>
+          <div><label className="fl">TIMEFRAME STACK</label><select value={stackFilter} onChange={e=>setStackFilter(e.target.value)} style={{width:"auto"}}><option>All</option>{WATCH_TIMEFRAME_SETS.map(s=><option key={s}>{s}</option>)}</select></div>
+        </div>
+        {scopedClosed.length>0&&scopedClosed.length<15&&<div style={{fontSize:9,color:"#efbb62",marginTop:6}}>Small sample: fewer than 15 closed trades in this scope.</div>}
       </div>
-      <div className="panel" style={{marginBottom:1}}><div className="ph">SYSTEM PERFORMANCE — CLOSED TRADES</div><div className="g2">
-      {[...SYSTEMS.map(sys=>({label:sys,arr:trades.filter(t=>(t.tradingSystem||"Joe Ross")===sys&&isClosedTrade(t))})),{label:"OVERALL",arr:trades.filter(isClosedTrade)}].map(({label,arr})=>(<div key={label} style={{padding:8,borderBottom:"1px solid #111"}}><div style={{fontSize:10,color:label==="OVERALL"?"#fff":"#f2a447",letterSpacing:1,marginBottom:4}}>{label.toUpperCase()} · {arr.length} TRADES</div><div style={{fontSize:10,color:"#888"}}>WR <b style={{color:wRate(arr)>=.5?"#58c99a":"#ed7070"}}>{(wRate(arr)*100).toFixed(1)}%</b>　TOTAL R <b style={{color:totR(arr)>=0?"#58c99a":"#ed7070"}}>{f2(totR(arr))}</b>　EXPECTANCY <b>{expectancy(arr)}R</b></div></div>))}
-      </div></div>
-      <div className="g2" style={{marginBottom:1}}>
-      <div className="panel"><div className="ph">EQUITY CURVE</div><Sparkline trades={closedTrades} deposits={deposits||[]}/></div>
-      <div className="panel">
-      <div className="ph">OUTCOME STREAM — LAST 50</div>
-      <div style={{display:"flex",flexWrap:"wrap",gap:2}}>
-      {[...trades].sort((a,b)=>(a.date||"").localeCompare(b.date||"")).slice(-50).map((t,i)=>(<div key={i} title={t.date+" "+(t.pair||"")+" "+(t.result||0)+"R"} style={{width:10,height:10,background:t.outcome==="win"?"#58c99a":t.outcome==="loss"?"#ed7070":"#333",opacity:(t.tradingSystem==="Elder"?t.tripleScreen==="3":(t.rhType&&t.rhType!=="None"))?1:0.3,outline:t.entryType?.includes("TTE")?"1px solid #6db6e8":"none"}}/>))}
+
+      <div className="kgrid" style={{marginBottom:8}}>
+        <Kpi l="CLOSED TRADES" v={scopedClosed.length} c="#f2a447"/>
+        <Kpi l="WIN RATE" v={winRate} c={scopedClosed.length?(wRate(scopedClosed)>=.5?"#58c99a":"#ed7070"):"#748291"}/>
+        <Kpi l="EXPECTANCY" v={scopedClosed.length?f2(exp)+"R":"--"} c={!scopedClosed.length?"#748291":exp>0?"#58c99a":exp<0?"#ed7070":"#9aa7b4"}/>
+        <Kpi l="PROFIT FACTOR" v={!hasResolvedOutcome?"--":pf===Infinity?"∞":pf.toFixed(2)} c={!hasResolvedOutcome?"#748291":pf>=1.5?"#58c99a":pf>=1?"#efbb62":"#ed7070"}/>
+        <Kpi l="TOTAL R" v={scopedClosed.length?f2(totalR)+"R":"--"} c={!scopedClosed.length?"#748291":totalR>0?"#58c99a":totalR<0?"#ed7070":"#9aa7b4"}/>
+        <Kpi l="MAX DRAWDOWN" v={scopedClosed.length?f2(drawdown)+"R":"--"} c="#ed7070"/>
+        <Kpi l="NET P&L" v={scopedClosed.length?fPnl(netPnl):"--"} c={netPnl>=0?"#58c99a":"#ed7070"}/>
       </div>
-      <div style={{fontSize:10,color:"#748291",marginTop:6,display:"flex",gap:12}}><span style={{color:"#58c99a"}}>WIN</span><span style={{color:"#ed7070"}}>LOSS</span><span>DIM=weak setup</span><span style={{color:"#6db6e8"}}>OUTLINE=TTE</span></div>
-      {(deposits||[]).length>0&&(
-        <div style={{marginTop:12,borderTop:"1px solid #111",paddingTop:8}}>
-        <div style={{fontSize:10,color:"#9aa7b4",letterSpacing:2,marginBottom:4}}>RECENT CAPITAL EVENTS</div>
-        {[...(deposits||[])].sort((a,b)=>(b.date||"").localeCompare(a.date||"")).slice(0,3).map((d,i)=>(
-          <div key={i} style={{display:"flex",justifyContent:"space-between",fontSize:10,color:d.type==="Withdrawal"?"#cc4400":d.type==="Bonus"?"#00ffaa":"#6db6e8",marginBottom:2}}>
-          <span>{d.date}</span>
-          <span>{d.type.toUpperCase()}</span>
-          <span>{d.type==="Withdrawal"?"-":"+"}${(+d.amount||0).toLocaleString(undefined,{minimumFractionDigits:2,maximumFractionDigits:2})}</span>
+
+      <div className="panel" style={{marginBottom:8}}>
+        <div className="ph">RISK STATUS · CURRENT ACCOUNT · ALL SYSTEMS / STACKS</div>
+        <div className="g3">
+          {lossPanel("TODAY · "+todayKey,todayR,dailyLimit)}
+          {lossPanel("MONTH TO DATE · "+monthNow(),monthR,monthlyLimit)}
+          <div style={{padding:10,border:"1px solid #26323e",borderRadius:5,background:"#10171e"}}>
+            <div style={{fontSize:10,color:"#9aa7b4",letterSpacing:1}}>OPEN POSITIONS</div>
+            <div style={{fontSize:18,fontWeight:700,color:missingStopCount?"#ed7070":"#58c99a",margin:"5px 0"}}>{allOpenPositions.length}</div>
+            <div style={{fontSize:9,color:missingStopCount?"#ed7070":"#748291"}}>{missingStopCount?`${missingStopCount} missing a protective stop`:allOpenPositions.length?"All have a stop recorded":"No active trades"}</div>
+            <button className="btn" style={{marginTop:7}} onClick={onOpenLog}>VIEW TRADE LOG</button>
           </div>
-        ))}
         </div>
-      )}
+        {(todayR<=-dailyLimit&&dailyLimit>0||monthR<=-monthlyLimit&&monthlyLimit>0)&&<div style={{marginTop:8,padding:"7px 9px",background:"#1a0000",border:"1px solid #660000",color:"#ed7070",fontSize:10}}>{todayR<=-dailyLimit&&dailyLimit>0?"DAILY LOSS LIMIT REACHED. ":""}{monthR<=-monthlyLimit&&monthlyLimit>0?"MONTHLY LOSS LIMIT REACHED.":""}</div>}
       </div>
-      </div>
+
       <div className="g2" style={{marginBottom:1}}>
-      <div className="panel">
-      <div className="ph">MONTH — {monthNow()}</div>
-      <GoalBar label="R EARNED" cur={totR(mTrades)} tgt={goals.monthlyR} unit="R"/>
-      <GoalBar label="WIN RATE" cur={+(wRate(mTrades)*100).toFixed(1)} tgt={goals.winRate} unit="%"/>
-      <GoalBar label="TRADES" cur={mTrades.length} tgt={goals.monthlyTrades} unit=""/>
+        {comparisonTable("SYSTEM PERFORMANCE · "+periodNames[period],systemRows)}
+        {comparisonTable("TIMEFRAME STACK PERFORMANCE · "+periodNames[period],stackRows)}
       </div>
-      </div>
-      <div className="panel">
-      <div className="ph">RECENT TRADES</div>
-      {!trades.length?(<div style={{color:"#748291",fontSize:10,textAlign:"center",padding:14}}>NO TRADES — GO TO LOG</div>):(
-        <div style={{overflowX:"auto"}}>
-        <table><thead><tr>{["#","OPENED","CLOSED","PAIR","SYS","SES","DIR","SETUP","ENTRY","3SCR","R:R","RESULT","P&L","OVN FIN","TAGS"].map(h=><th key={h}>{h}</th>)}</tr></thead>
-        <tbody>{[...trades].sort((a,b)=>(b.date||"").localeCompare(a.date||"")).slice(0,15).map((t,i)=>(
-          <tr key={t.id}>
-          <td style={{color:"#748291"}}>{trades.length-i}</td><td style={{color:"#9aa7b4"}}>{t.date}</td><td style={{color:"#9aa7b4"}}>{t.closedDate||"OPEN"}</td>
-          <td style={{color:"#f2a447",fontWeight:"bold"}}>{t.pair}</td>
-          <td><SysBadge sys={t.tradingSystem}/></td>
-          <td style={{color:"#9aa7b4",fontSize:10}}>{(t.session||"").slice(0,3).toUpperCase()}</td>
-          <td><span className={t.direction==="Long"?"long":"short"}>{(t.direction||"").toUpperCase()}</span></td>
-          <td style={{fontSize:10,color:"#f2a447"}}>{t.tradingSystem==="Elder"?elderSetupLabel(t):(t.rhType||"").replace(" Long","↑").replace(" Short","↓")}</td>
-          <td><Badge type={t.entryType}/></td>
-          <td style={{color:t.tripleScreen==="3"?"#58c99a":t.tripleScreen==="2"?"#efbb62":"#ed7070"}}>{t.tripleScreen||"--"}/3</td>
-          <td style={{color:t.rr&&+t.rr>=2?"#58c99a":t.rr&&+t.rr>0?"#efbb62":"#888"}}>{t.rr?t.rr+"x":"--"}</td>
-          <td><span className={t.outcome}>{f2(+t.result||0)}R</span></td>
-          <td style={{color:+t.pnl>=0?"#58c99a":"#ed7070"}}>{t.pnl?fPnl(t.pnl):"--"}</td>
-          <td style={{color:+t.overnightFin>0?"#58c99a":+t.overnightFin<0?"#ed7070":"#333"}}>{t.overnightFin?fPnl(t.overnightFin):"--"}</td>
-          <td style={{fontSize:10,color:"#9aa7b4"}}>{(t.tags||"").slice(0,16)}</td>
-          </tr>
-        ))}</tbody>
-        </table>
+
+      <div className="g2" style={{marginBottom:1}}>
+        <div className="panel"><div className="ph">TRADE EQUITY · {periodNames[period]}</div><Sparkline trades={scopedClosed} mode={equityMode} onModeChange={setEquityMode}/></div>
+        <div className="panel">
+          <div className="ph">OUTCOME STREAM · LAST {outcomeStream.length} IN SCOPE</div>
+          {!outcomeStream.length?<div style={{color:"#748291",fontSize:10,textAlign:"center",padding:16}}>NO CLOSED TRADES IN THIS SCOPE</div>:<>
+            <div style={{display:"flex",flexWrap:"wrap",gap:3}}>{outcomeStream.map((t,i)=><div key={t.id||i} title={`${tradeStatDate(t)} · ${t.pair||""} · ${f2(+t.result||0)}R · ${t.outcome||"unknown"}`} style={{width:11,height:11,background:t.outcome==="win"?"#58c99a":t.outcome==="loss"?"#ed7070":"#6db6e8",opacity:(t.tradingSystem==="Elder"?t.tripleScreen==="3":(t.rhType&&t.rhType!=="None"))?1:0.45,outline:t.entryType?.includes("TTE")?"1px solid #fff":"none"}}/>)}</div>
+            <div style={{fontSize:9,color:"#748291",marginTop:7,display:"flex",gap:12,flexWrap:"wrap"}}><span style={{color:"#58c99a"}}>WIN</span><span style={{color:"#ed7070"}}>LOSS</span><span style={{color:"#6db6e8"}}>BREAKEVEN</span><span>DIM = weak setup</span><span>OUTLINE = TTE</span></div>
+          </>}
         </div>
-      )}
+      </div>
+
+      <div className="g2" style={{marginBottom:1}}>
+        <div className="panel">
+          <div className="ph">CURRENT MONTH TARGETS · {monthNow()}</div>
+          <div style={{fontSize:9,color:"#748291",marginBottom:8}}>Uses this month’s closed trades and the selected system / stack filters.</div>
+          <GoalBar label="R EARNED" cur={totR(monthScoped)} tgt={+goals.monthlyR||0} unit="R"/>
+          <GoalBar label="WIN RATE" cur={+(wRate(monthScoped)*100).toFixed(1)} tgt={+goals.winRate||0} unit="%"/>
+          <GoalBar label="CLOSED TRADES" cur={monthScoped.length} tgt={+goals.monthlyTrades||0} unit=""/>
+          <div style={{fontSize:9,color:"#748291"}}>n={monthScoped.length} closed trades</div>
+        </div>
+        <div className="panel">
+          <div className="ph">ACCOUNT CAPITAL · ALL HISTORY</div>
+          <div className="kgrid" style={{marginBottom:8}}>
+            <Kpi l="NET CAPITAL IN" v={usdBalance(netCapital)} c={netCapital>=0?"#6db6e8":"#ed7070"}/>
+            <Kpi l="REALIZED NET P&L" v={fPnl(allNetPnl)} c={allNetPnl>=0?"#58c99a":"#ed7070"}/>
+            <Kpi l="CURRENT BALANCE" v={usdBalance(currentBalance)} c={currentBalance>=0?"#58c99a":"#ed7070"}/>
+          </div>
+          {(deposits||[]).length>0&&<div style={{borderTop:"1px solid #202a34",paddingTop:7}}>
+            <div style={{fontSize:9,color:"#9aa7b4",letterSpacing:1,marginBottom:5}}>RECENT CAPITAL EVENTS</div>
+            {[...deposits].sort((a,b)=>(b.date||"").localeCompare(a.date||"")).slice(0,3).map((d,i)=><div key={d.id||i} style={{display:"flex",justifyContent:"space-between",fontSize:9,color:d.type==="Withdrawal"?"#ed7070":d.type==="Bonus"?"#6db6e8":"#9aa7b4",marginBottom:3}}><span>{d.date}</span><span>{d.type.toUpperCase()}</span><span>{d.type==="Withdrawal"?"−":"+"}${(+d.amount||0).toLocaleString(undefined,{minimumFractionDigits:2,maximumFractionDigits:2})}</span></div>)}
+          </div>}
+        </div>
+      </div>
+
+      <div className="panel">
+        <div style={{display:"flex",alignItems:"center",gap:8,marginBottom:8}}><div className="ph" style={{margin:0,flex:1}}>OPEN POSITIONS · CURRENT</div><button className="btn" onClick={onOpenLog}>OPEN TRADE LOG</button></div>
+        {!openPositions.length?<div style={{color:"#748291",fontSize:10,textAlign:"center",padding:14}}>NO OPEN POSITIONS FOR THESE FILTERS</div>:<div style={{overflowX:"auto"}}>
+          <table><thead><tr>{["OPENED","PAIR","SYSTEM","STACK","DIR","ENTRY","STOP","TARGET","R:R","STOP STATUS"].map(h=><th key={h}>{h}</th>)}</tr></thead><tbody>
+          {openPositions.map(t=><tr key={t.id}><td style={{color:"#9aa7b4"}}>{t.date||"--"}</td><td style={{color:"#f2a447",fontWeight:700}}>{t.pair}</td><td><SysBadge sys={systemOf(t)}/></td><td style={{fontSize:9,color:"#748291",whiteSpace:"nowrap"}}>{stackOf(t)}</td><td><span className={t.direction==="Long"?"long":"short"}>{(t.direction||"").toUpperCase()}</span></td><td>{t.entry||"--"}</td><td>{t.sl||"--"}</td><td>{t.tp||"--"}</td><td>{t.rr?t.rr+"x":"--"}</td><td style={{color:t.sl?"#58c99a":"#ed7070"}}>{t.sl?"SET":"MISSING"}</td></tr>)}
+          </tbody></table>
+        </div>}
+      </div>
+
+      <div className="panel">
+        <div className="ph">RECENT CLOSED TRADES · {periodNames[period]}</div>
+        {!periodClosedSorted.length?<div style={{color:"#748291",fontSize:10,textAlign:"center",padding:14}}>NO CLOSED TRADES IN THIS SCOPE</div>:<div style={{overflowX:"auto"}}>
+          <table><thead><tr>{["OPENED","CLOSED","PAIR","SYSTEM","STACK","DIR","SETUP","RESULT","NET P&L"].map(h=><th key={h}>{h}</th>)}</tr></thead><tbody>
+          {periodClosedSorted.slice(0,15).map(t=><tr key={t.id}><td style={{color:"#9aa7b4"}}>{t.date||"--"}</td><td style={{color:"#9aa7b4"}}>{t.closedDate||"--"}</td><td style={{color:"#f2a447",fontWeight:700}}>{t.pair}</td><td><SysBadge sys={systemOf(t)}/></td><td style={{fontSize:9,color:"#748291",whiteSpace:"nowrap"}}>{stackOf(t)}</td><td><span className={t.direction==="Long"?"long":"short"}>{(t.direction||"").toUpperCase()}</span></td><td style={{fontSize:10,color:"#f2a447"}}>{systemOf(t)==="Elder"?elderSetupLabel(t):(t.rhType||"--").replace(" Long","↑").replace(" Short","↓")}</td><td style={{color:+t.result>=0?"#58c99a":"#ed7070"}}>{f2(+t.result||0)}R</td><td style={{color:netD(t)>=0?"#58c99a":"#ed7070"}}>{fPnl(netD(t))}</td></tr>)}
+          </tbody></table>
+        </div>}
       </div>
       </div>
     );
@@ -1541,7 +1624,7 @@ const tradeFormFromRecord=t=>{
       <Kpi l="EXPECTANCY" v={expectancy(closedTrades)+"R"} c={+expectancy(closedTrades)>=0?"#58c99a":"#ed7070"}/>
       <Kpi l="PROFIT FACTOR" v={profitFactor(closedTrades)===Infinity?"∞":profitFactor(closedTrades).toFixed(2)} c={profitFactor(closedTrades)>=1.5?"#58c99a":profitFactor(closedTrades)>=1?"#efbb62":"#ed7070"}/>
       <Kpi l="MAX DRAWDOWN" v={f2(maxDD(closedTrades))+"R"} c="#ed7070"/>
-      </div><div className="panel" style={{marginBottom:1}}><div className="ph">BY SESSION</div><BT rows={mkBD(SESSIONS,t=>t.session)}/></div><div className="panel" style={{marginBottom:1}}><div className="ph">EQUITY CURVE</div><Sparkline trades={closedTrades} deposits={deposits||[]}/></div><div className="panel"><div className="ph">MONTHLY</div><table><thead><tr>{["MONTH","N","WIN%","TOTAL R","NET P&L"].map(h=><th key={h}>{h}</th>)}</tr></thead><tbody>{Object.entries(monthMap).sort((a,b)=>b[0].localeCompare(a[0])).map(([m,d])=>(<tr key={m}><td style={{color:"#f2a447",fontWeight:"bold"}}>{m}</td><td>{d.n}</td><td style={{color:d.n&&d.w/d.n>=.5?"#58c99a":"#ed7070"}}>{d.n?(d.w/d.n*100).toFixed(0)+"%":"--"}</td><td style={{color:d.r>=0?"#58c99a":"#ed7070"}}>{f2(d.r)}R</td><td style={{color:d.pnl>=0?"#58c99a":"#ed7070"}}>{d.pnl?fPnl(d.pnl):"--"}</td></tr>))}</tbody></table></div></div>)}
+      </div><div className="panel" style={{marginBottom:1}}><div className="ph">BY SESSION</div><BT rows={mkBD(SESSIONS,t=>t.session)}/></div><div className="panel" style={{marginBottom:1}}><div className="ph">CUMULATIVE R · ALL CLOSED TRADES</div><Sparkline trades={closedTrades} deposits={deposits||[]}/></div><div className="panel"><div className="ph">MONTHLY</div><table><thead><tr>{["MONTH","N","WIN%","TOTAL R","NET P&L"].map(h=><th key={h}>{h}</th>)}</tr></thead><tbody>{Object.entries(monthMap).sort((a,b)=>b[0].localeCompare(a[0])).map(([m,d])=>(<tr key={m}><td style={{color:"#f2a447",fontWeight:"bold"}}>{m}</td><td>{d.n}</td><td style={{color:d.n&&d.w/d.n>=.5?"#58c99a":"#ed7070"}}>{d.n?(d.w/d.n*100).toFixed(0)+"%":"--"}</td><td style={{color:d.r>=0?"#58c99a":"#ed7070"}}>{f2(d.r)}R</td><td style={{color:d.pnl>=0?"#58c99a":"#ed7070"}}>{d.pnl?fPnl(d.pnl):"--"}</td></tr>))}</tbody></table></div></div>)}
       {tab==="system"&&(<div><div className="panel" style={{marginBottom:1}}><div className="ph">SYSTEMS + OVERALL — CLOSED TRADES</div><div className="g2">{[...SYSTEMS.map(sys=>({label:sys,arr:closedTrades.filter(t=>(t.tradingSystem||"Joe Ross")===sys)})),{label:"OVERALL",arr:closedTrades}].map(({label,arr})=>{const pf=profitFactor(arr);return <div key={label} style={{padding:10,borderBottom:"1px solid #111"}}><div style={{fontSize:10,letterSpacing:1,color:label==="OVERALL"?"#fff":"#f2a447",marginBottom:6}}>{label.toUpperCase()} · {arr.length} TRADES</div><div style={{fontSize:10,color:"#9aa7b4",lineHeight:2}}>WIN RATE <b style={{color:wRate(arr)>=.5?"#58c99a":"#ed7070"}}>{(wRate(arr)*100).toFixed(1)}%</b><br/>TOTAL R <b style={{color:totR(arr)>=0?"#58c99a":"#ed7070"}}>{f2(totR(arr))}R</b><br/>EXPECTANCY <b>{expectancy(arr)}R</b><br/>PROFIT FACTOR <b>{pf===Infinity?"∞":pf.toFixed(2)}</b><br/>MAX DRAWDOWN <b style={{color:"#ed7070"}}>{f2(maxDD(arr))}R</b></div></div>})}</div><div style={{marginTop:8}}><BT rows={bySystem}/></div></div><div className="g2" style={{marginBottom:1}}><div className="panel"><div className="ph">BY ELDER STRATEGY</div><BT rows={mkBD(ELDER_STRATS,t=>t.elderStrategy)}/></div><div className="panel"><div className="ph">BY MARKET STATE</div><BT rows={mkBD(MARKET_STATES,t=>t.marketState)}/></div></div><div className="g2" style={{marginBottom:1}}><div className="panel"><div className="ph">BY Rh TYPE (JOE ROSS)</div><BT rows={mkBD(RH_TYPES,t=>t.rhType).filter(r=>r.label!=="None")}/></div><div className="panel"><div className="ph">BY DAILY IMPULSE COLOUR (ELDER / HYBRID)</div><BT rows={mkBD(["Green","Red","Blue"],t=>impColor(dailyImp(t)))}/></div></div><div className="panel"><div className="ph">BY PIVOT WIDTH (JOE ROSS)</div><BT rows={mkBD(PIVOT_W,t=>t.pivotWidth)} colorFn={l=>l==="Tight"?"#58c99a":l==="Wide"?"#ed7070":null}/></div></div>)}
       {tab==="heatmap"&&(<div><div className="panel" style={{marginBottom:1}}><div className="ph">DAY OF WEEK</div><div style={{display:"grid",gridTemplateColumns:"repeat(5,1fr)",gap:4}}>{DAYS.map((d,i)=>(<HeatCell key={d} label={d} arr={dayArr(i)}/>))}</div></div><div className="panel" style={{marginBottom:1}}><div className="ph">CALENDAR MONTH</div><div style={{display:"grid",gridTemplateColumns:"repeat(6,1fr)",gap:4}}>{MNTHS.map((m,i)=>(<HeatCell key={m} label={m} arr={mthArr(i)}/>))}</div></div><div className="panel" style={{marginBottom:1}}><div className="ph">BY YEAR</div>{!years.length?<div style={{color:"#748291",fontSize:10}}>NO DATA</div>:<div style={{display:"grid",gridTemplateColumns:"repeat(auto-fill,minmax(120px,1fr))",gap:4}}>{years.map(y=>(<HeatCell key={y} label={y} arr={closedTrades.filter(t=>(t.closedDate||t.date)?.startsWith(y))}/>))}</div>}</div><div className="panel"><div className="ph">WEEKLY (LAST 12 WEEKS)</div>{!getWeeks().length?<div style={{color:"#748291",fontSize:10}}>NO DATA</div>:<div style={{display:"grid",gridTemplateColumns:"repeat(auto-fill,minmax(80px,1fr))",gap:4}}>{getWeeks().map(([wk,arr])=>(<HeatCell key={wk} label={wk.slice(5)} arr={arr}/>))}</div>}</div></div>)}
       {tab==="rules"&&(<div><div className="g3" style={{marginBottom:1}}>{rulesData.map(g=>(<div key={g.label} className="panel"><div className="ph">{g.label}</div>{g.n===0?<div style={{color:"#748291",fontSize:10}}>NO DATA</div>:<div><div style={{fontSize:28,fontWeight:"bold",color:g.color,marginBottom:4}}>{g.wr}%</div><div style={{fontSize:10,color:"#8794a1"}}>WIN RATE</div><div style={{height:1,background:"#111",margin:"8px 0"}}/><div style={{fontSize:13,color:+g.r>=0?"#58c99a":"#ed7070"}}>{f2(g.r)}R</div><div style={{fontSize:10,color:"#8794a1",marginTop:4}}>{g.n} TRADES</div></div>}</div>))}</div><div className="panel"><div className="ph">FULL BREAKDOWN</div><BT rows={rulesData.filter(r=>r.n>0)} colorFn={l=>l==="FOLLOWED"?"#58c99a":l==="BROKEN"?"#ed7070":"#efbb62"}/></div></div>)}
