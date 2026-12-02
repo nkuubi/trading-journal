@@ -1835,9 +1835,10 @@ const tradeFormFromRecord=t=>{
       setNewPair("");
     };
     const del=id=>saveWatch({...watch,rows:rows.filter(r=>r.id!==id)});
-    const td=today();
+    const now=new Date(),nowLocal=new Date(now.getTime()-now.getTimezoneOffset()*60000).toISOString().slice(0,16),localToday=nowLocal.slice(0,10);
+    const checkIsDue=value=>{if(!value)return false;const next=String(value);return next.length===10?next<=localToday:next<=nowLocal;};
     const nArmed=stackRows.filter(r=>r.status==="Armed").length,nWait=stackRows.filter(r=>r.status==="Waiting").length;
-    const nDue=stackRows.filter(r=>r.next&&r.next<=td&&r.status!=="Dead").length;
+    const nDue=stackRows.filter(r=>checkIsDue(r.next)&&r.status!=="Dead").length;
     const fp=v=>String(+(+v).toFixed(5));
     const S=(r,k,opts)=>(<select value={r[k]||""} onChange={e=>upd(r.id,k,e.target.value)}><option value="">--</option>{opts.map(o=><option key={o}>{o}</option>)}</select>);
     return(
@@ -1851,7 +1852,7 @@ const tradeFormFromRecord=t=>{
       </div>
       <div className="panel">
       <div className="ph">WATCHLIST — FX PAIRS ONLY</div>
-      <div style={{fontSize:10,color:"#9aa7b4",marginBottom:8,lineHeight:1.5}}>Assign each pair to a three-screen stack: Weekly / Daily / 4hr, Daily / 4hr / 1hr, or 4hr / 1hr / 15min. The first screen sets direction; the second tracks impulse and Stochastic; the third is the entry timeframe.</div>
+      <div style={{fontSize:10,color:"#9aa7b4",marginBottom:8,lineHeight:1.5}}>Assign each pair to a three-screen stack: Weekly / Daily / 4hr, Daily / 4hr / 1hr, or 4hr / 1hr / 15min. The first screen sets direction; the second tracks impulse and Stochastic; the third is the entry timeframe. Set Next check for the next close of the middle timeframe.</div>
       <div className="frow">
       <div><label className="fl">ADD A PAIR</label><input value={newPair} onChange={e=>setNewPair(e.target.value)} onKeyDown={e=>e.key==="Enter"&&add()} placeholder="EURUSD"/></div>
       <div><label className="fl">ACCOUNT EQUITY ($) — FROM YOUR BROKER APP</label><input type="number" step="any" value={watch.equity||""} onChange={e=>saveWatch({...watch,equity:e.target.value})} placeholder={journalBalance>0?"blank = journal balance $"+journalBalance.toFixed(2):"enter your equity"}/></div>
@@ -1862,7 +1863,7 @@ const tradeFormFromRecord=t=>{
       {!stackRows.length&&<div className="panel" style={{color:"#748291",fontSize:10,textAlign:"center",padding:18}}>NO PAIRS IN THIS STACK — ADD A PAIR ABOVE</div>}
       {stackRows.map(r=>{
         const chk=watchCheck(r),plan=watchPlan(r),size=watchSize(r,equity),dir=watchDir(r);
-        const due=r.next&&r.next<=td&&r.status!=="Dead";
+        const due=checkIsDue(r.next)&&r.status!=="Dead";
         const warn=[...plan.warnings];
         if(r.status==="Armed"&&chk.state!=="ARMED")warn.push("Marked Armed, but the rules say "+chk.state+": "+chk.reasons[0]);
         if(r.status==="Armed"&&(!r.trigger||!r.stop||!r.target))warn.push("Armed with no written plan: add the trigger, stop and target.");
@@ -1887,7 +1888,7 @@ const tradeFormFromRecord=t=>{
           <div><label className="fl">TRIGGER</label><input type="number" step="any" value={r.trigger} onChange={e=>upd(r.id,"trigger",e.target.value)}/></div>
           <div><label className="fl">STOP</label><input type="number" step="any" value={r.stop} onChange={e=>upd(r.id,"stop",e.target.value)}/></div>
           <div><label className="fl">TARGET ({watchFrames(r)[0].toUpperCase()} CHART)</label><input type="number" step="any" value={r.target} onChange={e=>upd(r.id,"target",e.target.value)}/></div>
-          <div><label className="fl">NEXT CHECK</label><input type="date" value={r.next||""} onChange={e=>upd(r.id,"next",e.target.value)}/></div>
+          <div><label className="fl">NEXT CHECK · {watchFrames(r)[1].toUpperCase()} CLOSE</label><input type="datetime-local" value={r.next?(String(r.next).length===10?r.next+"T00:00":r.next):""} onChange={e=>upd(r.id,"next",e.target.value)} title={"Set the reminder for the next completed "+watchFrames(r)[1]+" candle."}/></div>
           </div>
           {(plan.rr!==null||size)&&(
             <div style={{fontSize:10,color:"#888",marginBottom:8,lineHeight:1.6}}>
