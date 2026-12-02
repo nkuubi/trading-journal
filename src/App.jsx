@@ -1719,44 +1719,45 @@ const BLANK={date:today(),closedDate:"",pair:"",session:"London",timeframe:"H1",
    *   from the screens and shown next to the status you set, so a pair marked Armed that the rules say isn't gets flagged. */
   function Watchlist({watch,saveWatch,journalBalance,onOpenTrade,showToast}){
     const rows=watch.rows||[];
+    const [activeStack,setActiveStack]=useState(WATCH_TIMEFRAME_SETS[0]);
     const [newPair,setNewPair]=useState("");
-    const [newTimeframeSet,setNewTimeframeSet]=useState(WATCH_TIMEFRAME_SETS[0]);
     const equity=+watch.equity>0?+watch.equity:(journalBalance>0?journalBalance:0);
+    const stackRows=rows.filter(r=>(r.timeframeSet||WATCH_TIMEFRAME_SETS[0])===activeStack);
     const upd=(id,k,v)=>saveWatch({...watch,rows:rows.map(r=>r.id===id?{...r,[k]:v}:r)});
     const add=()=>{
       const pair=newPair.toUpperCase().replace(/[^A-Z]/g,"");
       if(!pair){showToast("ENTER A PAIR");return;}
       if(rows.some(r=>r.pair===pair)){showToast("ALREADY ON THE LIST");return;}
-      saveWatch({...watch,rows:[...rows,{id:Date.now()+Math.random(),pair,timeframeSet:newTimeframeSet,side:"",wImp:"",dImp:"",stoch:"",status:"Waiting",trigger:"",stop:"",target:"",next:"",notes:""}]});
+      saveWatch({...watch,rows:[...rows,{id:Date.now()+Math.random(),pair,timeframeSet:activeStack,side:"",wImp:"",dImp:"",stoch:"",status:"Waiting",trigger:"",stop:"",target:"",next:"",notes:""}]});
       setNewPair("");
     };
     const del=id=>saveWatch({...watch,rows:rows.filter(r=>r.id!==id)});
     const td=today();
-    const nArmed=rows.filter(r=>r.status==="Armed").length,nWait=rows.filter(r=>r.status==="Waiting").length;
-    const nDue=rows.filter(r=>r.next&&r.next<=td&&r.status!=="Dead").length;
+    const nArmed=stackRows.filter(r=>r.status==="Armed").length,nWait=stackRows.filter(r=>r.status==="Waiting").length;
+    const nDue=stackRows.filter(r=>r.next&&r.next<=td&&r.status!=="Dead").length;
     const fp=v=>String(+(+v).toFixed(5));
     const S=(r,k,opts)=>(<select value={r[k]||""} onChange={e=>upd(r.id,k,e.target.value)}><option value="">--</option>{opts.map(o=><option key={o}>{o}</option>)}</select>);
     return(
       <div>
+      <div className="tabrow">{WATCH_TIMEFRAME_SETS.map((stack,i)=>{const count=rows.filter(r=>(r.timeframeSet||WATCH_TIMEFRAME_SETS[0])===stack).length;return <button key={stack} className={"tb"+(activeStack===stack?" on":"")} onClick={()=>setActiveStack(stack)}>{i+1}. {stack.toUpperCase()} ({count})</button>;})}</div>
       <div className="kgrid" style={{marginBottom:1}}>
       <Kpi l="ARMED" v={nArmed} c="#00cc44"/>
       <Kpi l="WAITING" v={nWait} c="#ffaa33"/>
       <Kpi l="DUE TO CHECK" v={nDue} c={nDue?"#ff8c00":"#444"}/>
-      <Kpi l="PAIRS" v={rows.length} c={rows.length>6?"#cc2200":"#ff8c00"}/>
+      <Kpi l="PAIRS IN STACK" v={stackRows.length} c={stackRows.length>6?"#cc2200":"#ff8c00"}/>
       </div>
       <div className="panel">
       <div className="ph">WATCHLIST — FX PAIRS ONLY</div>
       <div style={{fontSize:9,color:"#555",marginBottom:8,lineHeight:1.5}}>Assign each pair to a three-screen stack: Weekly / Daily / 4hr, Daily / 4hr / 1hr, or 4hr / 1hr / 15min. The first screen sets direction; the second tracks impulse and Stochastic; the third is the entry timeframe.</div>
       <div className="frow">
       <div><label className="fl">ADD A PAIR</label><input value={newPair} onChange={e=>setNewPair(e.target.value)} onKeyDown={e=>e.key==="Enter"&&add()} placeholder="EURUSD"/></div>
-      <div><label className="fl">TIMEFRAME STACK</label><select value={newTimeframeSet} onChange={e=>setNewTimeframeSet(e.target.value)}>{WATCH_TIMEFRAME_SETS.map(o=><option key={o}>{o}</option>)}</select></div>
       <div><label className="fl">ACCOUNT EQUITY ($) — FROM YOUR BROKER APP</label><input type="number" step="any" value={watch.equity||""} onChange={e=>saveWatch({...watch,equity:e.target.value})} placeholder={journalBalance>0?"blank = journal balance $"+journalBalance.toFixed(2):"enter your equity"}/></div>
       </div>
-      <button className="btn bp" onClick={add}>ADD PAIR</button>
-      {rows.length>6&&<div style={{fontSize:9,color:"#cc2200",marginTop:8}}>More than six pairs — consider dropping the least useful.</div>}
+      <button className="btn bp" onClick={add}>ADD TO {activeStack.toUpperCase()}</button>
+      {stackRows.length>6&&<div style={{fontSize:9,color:"#cc2200",marginTop:8}}>More than six pairs in this stack — consider dropping the least useful.</div>}
       </div>
-      {!rows.length&&<div className="panel" style={{color:"#333",fontSize:10,textAlign:"center",padding:18}}>NO PAIRS YET — ADD YOUR FIRST ABOVE</div>}
-      {rows.map(r=>{
+      {!stackRows.length&&<div className="panel" style={{color:"#333",fontSize:10,textAlign:"center",padding:18}}>NO PAIRS IN THIS STACK — ADD A PAIR ABOVE</div>}
+      {stackRows.map(r=>{
         const chk=watchCheck(r),plan=watchPlan(r),size=watchSize(r,equity),dir=watchDir(r);
         const due=r.next&&r.next<=td&&r.status!=="Dead";
         const warn=[...plan.warnings];
