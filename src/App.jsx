@@ -1753,7 +1753,7 @@ const BLANK={date:today(),closedDate:"",pair:"",session:"London",timeframe:"H1",
       <div><label className="fl">ADD A PAIR</label><input value={newPair} onChange={e=>setNewPair(e.target.value)} onKeyDown={e=>e.key==="Enter"&&add()} placeholder="EURUSD"/></div>
       <div><label className="fl">ACCOUNT EQUITY ($) — FROM YOUR BROKER APP</label><input type="number" step="any" value={watch.equity||""} onChange={e=>saveWatch({...watch,equity:e.target.value})} placeholder={journalBalance>0?"blank = journal balance $"+journalBalance.toFixed(2):"enter your equity"}/></div>
       </div>
-      <button className="btn bp" onClick={add}>ADD TO {activeStack.toUpperCase()}</button>
+      <button className="btn bp" onClick={add}>ADD</button>
       {stackRows.length>6&&<div style={{fontSize:9,color:"#cc2200",marginTop:8}}>More than six pairs in this stack — consider dropping the least useful.</div>}
       </div>
       {!stackRows.length&&<div className="panel" style={{color:"#333",fontSize:10,textAlign:"center",padding:18}}>NO PAIRS IN THIS STACK — ADD A PAIR ABOVE</div>}
@@ -1774,7 +1774,6 @@ const BLANK={date:today(),closedDate:"",pair:"",session:"London",timeframe:"H1",
           <span style={{marginLeft:"auto",display:"flex",gap:4,alignItems:"center"}}><label className="fl" style={{margin:0}}>STATUS</label><select value={r.status} onChange={e=>upd(r.id,"status",e.target.value)} style={{width:"auto"}}>{WATCH_STATUS.map(o=><option key={o}>{o}</option>)}</select></span>
           </div>
           <div style={{fontSize:9,color:"#666",marginBottom:8}}>{chk.reasons[0]}</div>
-          <div style={{marginBottom:8}}><label className="fl">TIMEFRAME STACK</label><select value={r.timeframeSet||WATCH_TIMEFRAME_SETS[0]} onChange={e=>upd(r.id,"timeframeSet",e.target.value)}>{WATCH_TIMEFRAME_SETS.map(o=><option key={o}>{o}</option>)}</select></div>
           <div className="frow">
           <div><label className="fl">DIRECTION ({watchFrames(r)[0]})</label>{S(r,"side",WATCH_SIDES)}</div>
           <div><label className="fl">IMPULSE ({watchFrames(r)[0]})</label>{S(r,"wImp",WATCH_IMP)}</div>
