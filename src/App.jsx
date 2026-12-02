@@ -385,6 +385,8 @@ const watchFrames=r=>(r.timeframeSet||WATCH_TIMEFRAME_SETS[0]).split(" / ");
 const stackFrames=stack=>(WATCH_TIMEFRAME_SETS.includes(stack)?stack:WATCH_TIMEFRAME_SETS[1]).split(" / ");
 const stackForEntryTf=tf=>tf==="M15"?WATCH_TIMEFRAME_SETS[2]:tf==="H4"||tf==="Daily"?WATCH_TIMEFRAME_SETS[0]:WATCH_TIMEFRAME_SETS[1];
 const stackEntryTf=stack=>({"4hr":"H4","1hr":"H1","15min":"M15"}[stackFrames(stack)[2]]||"H1");
+const watchCheckCadence=stack=>{const frame=stackFrames(stack)[1];return frame==="Daily"?{label:"NEXT DAY",interval:"24 hours"}:frame==="4hr"?{label:"IN 4 HOURS",interval:"4 hours"}:{label:"IN 1 HOUR",interval:"1 hour"};};
+const defaultWatchCheck=(stack,from=new Date())=>{const next=new Date(from),frame=stackFrames(stack)[1];if(frame==="Daily")next.setDate(next.getDate()+1);else next.setHours(next.getHours()+(frame==="4hr"?4:1));return new Date(next.getTime()-next.getTimezoneOffset()*60000).toISOString().slice(0,16);};
 const WATCH_IMP=["Green","Blue","Red"];
 const WATCH_STOCH=["Below lower line","Inside lines","Above upper line"];
 const WATCH_STATUS=["Waiting","Armed","Triggered","Dead"];
@@ -1822,6 +1824,13 @@ const tradeFormFromRecord=t=>{
    *   from the screens and shown next to the status you set, so a pair marked Armed that the rules say isn't gets flagged. */
   function Watchlist({watch,saveWatch,journalBalance,onOpenTrade,showToast}){
     const rows=watch.rows||[];
+    const saveWatchRef=useRef(saveWatch),watchRef=useRef(watch);
+    saveWatchRef.current=saveWatch;watchRef.current=watch;
+    useEffect(()=>{
+      if(!rows.some(r=>!r.next))return;
+      const now=new Date();
+      saveWatchRef.current({...watchRef.current,rows:rows.map(r=>r.next?r:{...r,next:defaultWatchCheck(r.timeframeSet||WATCH_TIMEFRAME_SETS[0],now)})});
+    },[rows]);
     const [activeStack,setActiveStack]=useState(WATCH_TIMEFRAME_SETS[0]);
     const [newPair,setNewPair]=useState("");
     const equity=+watch.equity>0?+watch.equity:(journalBalance>0?journalBalance:0);
@@ -1831,7 +1840,7 @@ const tradeFormFromRecord=t=>{
       const pair=newPair.toUpperCase().replace(/[^A-Z]/g,"");
       if(!pair){showToast("ENTER A PAIR");return;}
       if(rows.some(r=>(r.timeframeSet||WATCH_TIMEFRAME_SETS[0])===activeStack&&String(r.pair||"").toUpperCase()===pair)){showToast("ALREADY IN THIS STACK");return;}
-      saveWatch({...watch,rows:[...rows,{id:Date.now()+Math.random(),pair,timeframeSet:activeStack,side:"",wImp:"",dImp:"",stoch:"",status:"Waiting",trigger:"",stop:"",target:"",next:"",notes:""}]});
+      saveWatch({...watch,rows:[...rows,{id:Date.now()+Math.random(),pair,timeframeSet:activeStack,side:"",wImp:"",dImp:"",stoch:"",status:"Waiting",trigger:"",stop:"",target:"",next:defaultWatchCheck(activeStack),notes:""}]});
       setNewPair("");
     };
     const del=id=>saveWatch({...watch,rows:rows.filter(r=>r.id!==id)});
@@ -1852,7 +1861,7 @@ const tradeFormFromRecord=t=>{
       </div>
       <div className="panel">
       <div className="ph">WATCHLIST — FX PAIRS ONLY</div>
-      <div style={{fontSize:10,color:"#9aa7b4",marginBottom:8,lineHeight:1.5}}>Assign each pair to a three-screen stack: Weekly / Daily / 4hr, Daily / 4hr / 1hr, or 4hr / 1hr / 15min. The first screen sets direction; the second tracks impulse and Stochastic; the third is the entry timeframe. Set Next check for the next close of the middle timeframe.</div>
+      <div style={{fontSize:10,color:"#9aa7b4",marginBottom:8,lineHeight:1.5}}>Assign each pair to a three-screen stack: Weekly / Daily / 4hr, Daily / 4hr / 1hr, or 4hr / 1hr / 15min. The first screen sets direction; the second tracks impulse and Stochastic; the third is the entry timeframe. Next check defaults: Weekly / Daily / 4hr → next day; Daily / 4hr / 1hr → 4 hours; 4hr / 1hr / 15min → 1 hour.</div>
       <div className="frow">
       <div><label className="fl">ADD A PAIR</label><input value={newPair} onChange={e=>setNewPair(e.target.value)} onKeyDown={e=>e.key==="Enter"&&add()} placeholder="EURUSD"/></div>
       <div><label className="fl">ACCOUNT EQUITY ($) — FROM YOUR BROKER APP</label><input type="number" step="any" value={watch.equity||""} onChange={e=>saveWatch({...watch,equity:e.target.value})} placeholder={journalBalance>0?"blank = journal balance $"+journalBalance.toFixed(2):"enter your equity"}/></div>
@@ -1863,6 +1872,7 @@ const tradeFormFromRecord=t=>{
       {!stackRows.length&&<div className="panel" style={{color:"#748291",fontSize:10,textAlign:"center",padding:18}}>NO PAIRS IN THIS STACK — ADD A PAIR ABOVE</div>}
       {stackRows.map(r=>{
         const chk=watchCheck(r),plan=watchPlan(r),size=watchSize(r,equity),dir=watchDir(r);
+        const cadence=watchCheckCadence(r.timeframeSet||WATCH_TIMEFRAME_SETS[0]);
         const due=checkIsDue(r.next)&&r.status!=="Dead";
         const warn=[...plan.warnings];
         if(r.status==="Armed"&&chk.state!=="ARMED")warn.push("Marked Armed, but the rules say "+chk.state+": "+chk.reasons[0]);
@@ -1888,7 +1898,7 @@ const tradeFormFromRecord=t=>{
           <div><label className="fl">TRIGGER</label><input type="number" step="any" value={r.trigger} onChange={e=>upd(r.id,"trigger",e.target.value)}/></div>
           <div><label className="fl">STOP</label><input type="number" step="any" value={r.stop} onChange={e=>upd(r.id,"stop",e.target.value)}/></div>
           <div><label className="fl">TARGET ({watchFrames(r)[0].toUpperCase()} CHART)</label><input type="number" step="any" value={r.target} onChange={e=>upd(r.id,"target",e.target.value)}/></div>
-          <div><label className="fl">NEXT CHECK · {watchFrames(r)[1].toUpperCase()} CLOSE</label><input type="datetime-local" value={r.next?(String(r.next).length===10?r.next+"T00:00":r.next):""} onChange={e=>upd(r.id,"next",e.target.value)} title={"Set the reminder for the next completed "+watchFrames(r)[1]+" candle."}/></div>
+          <div><label className="fl">NEXT CHECK · {cadence.label}</label><input type="datetime-local" value={r.next?(String(r.next).length===10?r.next+"T00:00":r.next):""} onChange={e=>upd(r.id,"next",e.target.value)} title={"Suggested review is "+cadence.interval+" after adding the pair; adjust the date or time if needed."}/></div>
           </div>
           {(plan.rr!==null||size)&&(
             <div style={{fontSize:10,color:"#888",marginBottom:8,lineHeight:1.6}}>
