@@ -1856,13 +1856,11 @@ const tradeFormFromRecord=t=>{
    *   from the screens and shown next to the status you set, so a pair marked Armed that the rules say isn't gets flagged. */
   function Watchlist({watch,saveWatch,journalBalance,onOpenTrade,showToast}){
     const rows=watch.rows||[];
-    const saveWatchRef=useRef(saveWatch),watchRef=useRef(watch);
-    saveWatchRef.current=saveWatch;watchRef.current=watch;
+    const [clockNow,setClockNow]=useState(()=>new Date());
     useEffect(()=>{
-      if(!rows.some(r=>!r.next))return;
-      const now=new Date();
-      saveWatchRef.current({...watchRef.current,rows:rows.map(r=>r.next?r:{...r,next:defaultWatchCheck(r.timeframeSet||WATCH_TIMEFRAME_SETS[0],now)})});
-    },[rows]);
+      const timer=setInterval(()=>setClockNow(new Date()),15000);
+      return()=>clearInterval(timer);
+    },[]);
     const [activeStack,setActiveStack]=useState(WATCH_TIMEFRAME_SETS[0]);
     const [newPair,setNewPair]=useState("");
     const equity=+watch.equity>0?+watch.equity:(journalBalance>0?journalBalance:0);
@@ -1872,14 +1870,13 @@ const tradeFormFromRecord=t=>{
       const pair=newPair.toUpperCase().replace(/[^A-Z]/g,"");
       if(!pair){showToast("ENTER A PAIR");return;}
       if(rows.some(r=>(r.timeframeSet||WATCH_TIMEFRAME_SETS[0])===activeStack&&String(r.pair||"").toUpperCase()===pair)){showToast("ALREADY IN THIS STACK");return;}
-      saveWatch({...watch,rows:[...rows,{id:Date.now()+Math.random(),pair,timeframeSet:activeStack,side:"",wImp:"",dImp:"",stoch:"",status:"Waiting",trigger:"",stop:"",target:"",next:defaultWatchCheck(activeStack),notes:""}]});
+      saveWatch({...watch,rows:[...rows,{id:Date.now()+Math.random(),pair,timeframeSet:activeStack,side:"",wImp:"",dImp:"",stoch:"",status:"Waiting",trigger:"",stop:"",target:"",notes:""}]});
       setNewPair("");
     };
     const del=id=>saveWatch({...watch,rows:rows.filter(r=>r.id!==id)});
-    const now=new Date(),nowLocal=new Date(now.getTime()-now.getTimezoneOffset()*60000).toISOString().slice(0,16),localToday=nowLocal.slice(0,10);
-    const checkIsDue=value=>{if(!value)return false;const next=String(value);return next.length===10?next<=localToday:next<=nowLocal;};
+    const now=clockNow;
     const nArmed=stackRows.filter(r=>r.status==="Armed").length,nWait=stackRows.filter(r=>r.status==="Waiting").length;
-    const nDue=stackRows.filter(r=>checkIsDue(r.next)&&r.status!=="Dead").length;
+    const nDue=stackRows.filter(r=>r.status!=="Dead"&&new Date(defaultWatchCheck(r.timeframeSet||WATCH_TIMEFRAME_SETS[0],now)).getTime()-now.getTime()<=60*60*1000).length;
     const fp=v=>String(+(+v).toFixed(5));
     const S=(r,k,opts)=>(<select value={r[k]||""} onChange={e=>upd(r.id,k,e.target.value)}><option value="">--</option>{opts.map(o=><option key={o}>{o}</option>)}</select>);
     return(
@@ -1888,7 +1885,7 @@ const tradeFormFromRecord=t=>{
       <div className="kgrid" style={{marginBottom:1}}>
       <Kpi l="ARMED" v={nArmed} c="#58c99a"/>
       <Kpi l="WAITING" v={nWait} c="#efbb62"/>
-      <Kpi l="DUE TO CHECK" v={nDue} c={nDue?"#f2a447":"#444"}/>
+      <Kpi l="CHECKS IN NEXT HOUR" v={nDue} c={nDue?"#f2a447":"#444"}/>
       <Kpi l="PAIRS IN STACK" v={stackRows.length} c={stackRows.length>6?"#ed7070":"#f2a447"}/>
       </div>
       <div className="panel">
@@ -1905,7 +1902,7 @@ const tradeFormFromRecord=t=>{
       {stackRows.map(r=>{
         const chk=watchCheck(r),plan=watchPlan(r),size=watchSize(r,equity),dir=watchDir(r);
         const cadence=watchCheckCadence(r.timeframeSet||WATCH_TIMEFRAME_SETS[0]);
-        const due=checkIsDue(r.next)&&r.status!=="Dead";
+        const nextCheck=defaultWatchCheck(r.timeframeSet||WATCH_TIMEFRAME_SETS[0],now);
         const warn=[...plan.warnings];
         if(r.status==="Armed"&&chk.state!=="ARMED")warn.push("Marked Armed, but the rules say "+chk.state+": "+chk.reasons[0]);
         if(r.status==="Armed"&&(!r.trigger||!r.stop||!r.target))warn.push("Armed with no written plan: add the trigger, stop and target.");
@@ -1916,8 +1913,7 @@ const tradeFormFromRecord=t=>{
           <span style={{fontSize:15,fontWeight:"bold",color:"#f2a447"}}>{r.pair}</span>
           <span className="chip" style={{border:"1px solid "+chk.tone,color:chk.tone}}>{chk.state}</span>
           <span className="chip" style={{border:"1px solid #333",color:"#aaa"}}>{watchFrames(r).join(" → ")}</span>
-          {r.next&&<span className="chip" title="Exact next check time in your local timezone" style={{border:"1px solid #5b4a2e",color:"#ddb76f"}}>NEXT {formatWatchCheck(r.next)} LOCAL</span>}
-          {due&&<span className="chip" style={{border:"1px solid #f2a447",color:"#f2a447"}}>CHECK DUE</span>}
+          <span className="chip" title="Automatically advances to the next candle open in your local timezone" style={{border:"1px solid #5b4a2e",color:"#ddb76f"}}>NEXT {formatWatchCheck(nextCheck)} LOCAL</span>
           <span style={{marginLeft:"auto",display:"flex",gap:4,alignItems:"center"}}><label className="fl" style={{margin:0}}>STATUS</label><select value={r.status} onChange={e=>upd(r.id,"status",e.target.value)} style={{width:"auto"}}>{WATCH_STATUS.map(o=><option key={o}>{o}</option>)}</select></span>
           </div>
           <div style={{fontSize:10,color:"#666",marginBottom:8}}>{chk.reasons[0]}</div>
@@ -1931,7 +1927,7 @@ const tradeFormFromRecord=t=>{
           <div><label className="fl">ENTRY / TRIGGER PRICE</label><input type="number" step="any" value={r.trigger} onChange={e=>upd(r.id,"trigger",e.target.value)}/></div>
           <div><label className="fl">STOP LOSS</label><input type="number" step="any" value={r.stop} onChange={e=>upd(r.id,"stop",e.target.value)}/></div>
           <div><label className="fl">TAKE PROFIT ({watchFrames(r)[0].toUpperCase()} CHART)</label><input type="number" step="any" value={r.target} onChange={e=>upd(r.id,"target",e.target.value)}/></div>
-          <div><label className="fl">NEXT CHECK · {cadence.label}</label><input type="datetime-local" value={r.next?(String(r.next).length===10?r.next+"T00:00":r.next):""} onChange={e=>upd(r.id,"next",e.target.value)} title={"Preset to "+cadence.interval+" in local time; adjust if needed."}/></div>
+          <div><label className="fl">NEXT CHECK · {cadence.label}</label><input type="text" value={formatWatchCheck(nextCheck)+" LOCAL"} readOnly title={"Automatically calculated: "+cadence.interval+"."}/></div>
           </div>
           {(plan.rr!==null||size)&&(
             <div style={{fontSize:10,color:"#888",marginBottom:8,lineHeight:1.6}}>
