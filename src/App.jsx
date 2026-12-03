@@ -176,20 +176,25 @@ const liColor=s=>s>=32?"#58c99a":s>=24?"#efbb62":s>=16?"#f2a447":"#ed7070";
  *   draft rather than the author's, the on-screen title says so. */
 const num=v=>(v===""||v===undefined||v===null)?NaN:+v;
 const impColor=s=>{const x=(s||"").toLowerCase();return x.startsWith("red")?"Red":x.startsWith("green")?"Green":x.startsWith("blue")?"Blue":"";};
-/* Trades saved before the weekly/daily split kept one reading in impulseSystem;
- *   it is treated as the daily reading. */
-const dailyImp=t=>t.dailyImpulse||t.impulseSystem||"";
-/* Elder's veto: red on EITHER the weekly or the daily chart forbids buying;
- *   green on EITHER forbids shorting. Blue forbids nothing. */
+/* The legacy storage keys weeklyImpulse/dailyImpulse now hold the higher and
+ *   intermediate chart readings for the selected stack. Older records still map
+ *   correctly because their default stack is Weekly / Daily / 4hr. */
+const higherImp=t=>t.higherImpulse||t.weeklyImpulse||"";
+const intermediateImp=t=>t.intermediateImpulse||t.dailyImpulse||t.impulseSystem||"";
+const dailyImp=intermediateImp;
+const tradeStackFrames=t=>stackFrames(WATCH_TIMEFRAME_SETS.includes(t.watchTimeframes)?t.watchTimeframes:stackForEntryTf(t.timeframe));
+/* Elder's veto: red on either trend chart forbids buying; green on either
+ *   forbids shorting. Blue forbids neither. */
 const elderBlocked=t=>{
-  const cols=[impColor(t.weeklyImpulse),impColor(dailyImp(t))];
+  const cols=[impColor(higherImp(t)),impColor(intermediateImp(t))];
   return t.direction==="Long"?cols.includes("Red"):cols.includes("Green");
 };
 const vetoReason=t=>{
   const bad=t.direction==="Long"?"Red":"Green";
   const parts=[];
-  if(impColor(t.weeklyImpulse)===bad)parts.push("weekly impulse is "+bad);
-  if(impColor(dailyImp(t))===bad)parts.push("daily impulse is "+bad);
+  const [higher,intermediate]=tradeStackFrames(t);
+  if(impColor(higherImp(t))===bad)parts.push(higher+" impulse is "+bad);
+  if(impColor(intermediateImp(t))===bad)parts.push(intermediate+" impulse is "+bad);
   return parts.join(" and ");
 };
 const pvv=t=>t.priceVsValue||(t.valueZone==="In Value Zone"?"In value zone":"");
@@ -244,10 +249,11 @@ const pricePts=(v,dir)=>{
 };
 const apgarRows=t=>{
   const dir=t.direction,fb=FB_OPTS.indexOf(t.falseBreakout),pf=PERF_OPTS.indexOf(t.perfection);
+  const [higher,intermediate]=tradeStackFrames(t);
   return [
-    {text:"Weekly impulse",pts:impPts(t.weeklyImpulse,dir),note:t.weeklyImpulse||"not set"},
-    {text:"Daily impulse",pts:impPts(dailyImp(t),dir),note:dailyImp(t)||"not set"},
-    {text:"Daily price vs value",pts:pricePts(pvv(t),dir),note:pvv(t)||"not set"},
+    {text:higher+" impulse",pts:impPts(higherImp(t),dir),note:higherImp(t)||"not set"},
+    {text:intermediate+" impulse",pts:impPts(intermediateImp(t),dir),note:intermediateImp(t)||"not set"},
+    {text:intermediate+" price vs value",pts:pricePts(pvv(t),dir),note:pvv(t)||"not set"},
     {text:"False breakout",pts:fb>=0?fb:null,note:t.falseBreakout||"not set"},
     {text:"Perfection",pts:pf>=0?pf:null,note:t.perfection||"not set"},
   ];
@@ -256,14 +262,14 @@ const apgarRows=t=>{
 /* Scores for the other strategies are MY drafts, not Elder's, and the titles say so. */
 const QF_ROSS=[
   {text:"+1  STRUCTURE — Clean Rh pivot identified (rhType ≠ None)",auto:t=>t.rhType&&t.rhType!=="None"},
-  {text:"+1  DIRECTION — HTF/Daily bias clearly aligned (not Neutral)",auto:t=>t.htf&&t.htf!=="Neutral"},
+  {text:"+1  DIRECTION — Higher-timeframe bias clearly aligned (not Neutral)",auto:t=>t.htf&&t.htf!=="Neutral"},
   {text:"+1  RISK/WIDTH — Tight or Normal pivot width",auto:t=>t.pivotWidth!=="Wide"},
 {text:"+1  RISK/REWARD — R:R ≥ 1:2 (calculated before entry)",auto:t=>+t.rr>=2},
 {text:"+1  DISCIPLINE — Rules followed, calm state, no Red/Orange news",auto:discipline},
 ];
 const QF_PULLBACK=[
-  {text:"+1  SCREEN 1 — Weekly MACD-Histogram slope & 13-week EMA agree with direction",auto:t=>screen1Aligned(t)&&t.tripleScreen==="3"},
-  {text:"+1  IMPULSE — neither weekly nor daily impulse vetoes this direction",auto:t=>!elderBlocked(t)},
+  {text:"+1  SCREEN 1 — Higher-timeframe MACD-Histogram slope & 13-period EMA agree with direction",auto:t=>screen1Aligned(t)&&t.tripleScreen==="3"},
+  {text:"+1  IMPULSE — neither higher nor intermediate impulse vetoes this direction",auto:t=>!elderBlocked(t)},
   {text:"+1  VALUE — price is inside the value zone",auto:t=>pvv(t)==="In value zone"},
   {text:"+1  RISK/REWARD — R:R ≥ 1:2 (calculated before entry)",auto:t=>+t.rr>=2},
   {text:"+1  DISCIPLINE — Rules followed, calm state, no Red/Orange news",auto:discipline},
@@ -271,23 +277,23 @@ const QF_PULLBACK=[
 const QF_FADE=[
   {text:"+1  EXTREME — price well away from value (below for longs, above for shorts)",auto:t=>t.direction==="Long"?pvv(t)==="Below value":pvv(t)==="Above value"},
   {text:"+1  DIVERGENCE — all mandatory divergence tests pass",auto:t=>divCheck(t).valid},
-  {text:"+1  IMPULSE — neither weekly nor daily impulse vetoes this direction",auto:t=>!elderBlocked(t)},
+  {text:"+1  IMPULSE — neither higher nor intermediate impulse vetoes this direction",auto:t=>!elderBlocked(t)},
   {text:"+1  RISK/REWARD — R:R ≥ 1:2 with the target at value",auto:t=>+t.rr>=2},
 {text:"+1  DISCIPLINE — Rules followed, calm state, no Red/Orange news",auto:discipline},
 ];
 /* Hybrid = both systems' gates must hold. Ross hooks need a trend, so Hybrid is a
  *   continuation trade and uses the in-value-zone test. */
 const QF_HYBRID=[
-  {text:"+1  STRUCTURE — Rh/1-2-3 valid AND Screen 1 (MACD slope + 13-wk EMA) aligned",auto:t=>(t.rhType&&t.rhType!=="None")&&screen1Aligned(t)&&t.tripleScreen==="3"},
+  {text:"+1  STRUCTURE — Rh/1-2-3 valid AND higher-timeframe EMA/MACD aligned",auto:t=>(t.rhType&&t.rhType!=="None")&&screen1Aligned(t)&&t.tripleScreen==="3"},
   {text:"+1  ENTRY ZONE — Tight/Normal pivot AND inside Elder's value zone",auto:t=>t.pivotWidth!=="Wide"&&pvv(t)==="In value zone"},
-  {text:"+1  MOMENTUM/DIRECTION — HTF bias aligned AND no impulse veto",auto:t=>t.htf&&t.htf!=="Neutral"&&!elderBlocked(t)},
+  {text:"+1  MOMENTUM/DIRECTION — Higher-timeframe bias aligned AND no impulse veto",auto:t=>t.htf&&t.htf!=="Neutral"&&!elderBlocked(t)},
   {text:"+1  RISK/REWARD — R:R ≥ 1:2 (calculated before entry)",auto:t=>+t.rr>=2},
   {text:"+1  DISCIPLINE — Rules followed, calm state, no Red/Orange news",auto:discipline},
 ];
 
 /* In a range Elder drops trend-following tools (EMAs, MACD lines, the Directional system) because
  *   they whipsaw there, and relies on oscillators (Ch. 19, 24, 25). This draft score therefore leaves
- *   out the EMA-based value zone and the 13-week EMA and asks only oscillator and range-edge questions.
+ *   out the EMA-based value zone and asks only oscillator and range-edge questions.
  *   The impulse veto still applies; it is a separate hard block, not a score item. The range-edge
  *   test borrows Ross's inner envelope (0.146 of the range height) as the measure, which is my choice. */
 const QF_ELDER_RANGE=[
@@ -370,7 +376,7 @@ const marketWarnings=t=>{
   return w;
 };
 const stratShort=x=>x==="False breakout + divergence"?"FB+DIV":x==="Pullback to value"?"PULLBACK":x==="Fade an extreme"?"FADE":"";
-const elderSetupLabel=t=>stratShort(t.elderStrategy)||impColor(dailyImp(t))||"--";
+const elderSetupLabel=t=>stratShort(t.elderStrategy)||impColor(intermediateImp(t))||"--";
 /* ELDER-LOGIC-END */
 
 /* WATCH-LOGIC-START
@@ -447,11 +453,11 @@ const watchDraft=(r,units)=>{
   const dir=watchDir(r),imp={Green:"Green",Red:"Red",Blue:"Blue (other)"};
   const frames=watchFrames(r),entryTf=stackEntryTf(frames.join(" / "));
   return {pair:r.pair,direction:dir||"Long",tradingSystem:"Elder",timeframe:entryTf,watchTimeframes:frames.join(" / "),
-    weeklyImpulse:frames[0]==="Weekly"?(imp[r.wImp]||""):"",dailyImpulse:frames[1]==="Daily"?(imp[r.dImp]||""):"",
+    weeklyImpulse:imp[r.wImp]||"",dailyImpulse:imp[r.dImp]||"",
     htf:dir==="Short"?"Bearish":"Bullish",
     entry:r.trigger||"",sl:r.stop||"",tp:r.target||"",
-    oscType:"Stochastic",oscExtreme:dir==="Long"&&r.stoch==="Below lower line"?"Oversold":dir==="Short"&&r.stoch==="Above upper line"?"Overbought":"",
-    positionSize:units&&wholeUnits(units)>=1?String(wholeUnits(units)):"",tags:"#watchlist",notes:r.notes||""};
+    oscType:"Stochastic",oscExtreme:r.stoch==="Below lower line"?"Oversold":r.stoch==="Above upper line"?"Overbought":r.stoch==="Inside lines"?"Neither":"",
+    positionSize:units&&wholeUnits(units)>=1?String(wholeUnits(units)):"",tags:"#watchlist",notes:r.notes||"",fromWatchlist:true};
 };
 /* WATCH-LOGIC-END */
 
@@ -470,11 +476,11 @@ const CHECKS_ROSS=[
 {id:"c20",sec:"PSYCHOLOGY",text:"Trading because the setup exists — not boredom, FOMO, or recovering losses"},
 ];
 const CHECKS_ELDER=[
-  {id:"e1",sec:"SCREEN 1 — WEEKLY TIDE",text:"Weekly trend/MACD-Histogram direction identified"},
-{id:"e2",sec:"SCREEN 2 — DAILY WAVE",text:"Daily oscillator (Stochastic/RSI) pulls against weekly tide"},
-{id:"e3",sec:"SCREEN 2 — DAILY WAVE",text:"Not trading against the weekly tide"},
+  {id:"e1",sec:"SCREEN 1 — HIGHER TIMEFRAME",text:"Higher-timeframe trend/MACD-Histogram direction identified"},
+{id:"e2",sec:"SCREEN 2 — INTERMEDIATE TIMEFRAME",text:"Intermediate oscillator (Stochastic/RSI) pulls against higher-timeframe trend"},
+{id:"e3",sec:"SCREEN 2 — INTERMEDIATE TIMEFRAME",text:"Not trading against the higher-timeframe trend"},
 {id:"e4",sec:"SCREEN 3 — ENTRY",text:"Intraday breakout / trailing buy-stop or sell-stop set"},
-{id:"e5",sec:"IMPULSE SYSTEM",text:"Neither the weekly NOR the daily impulse vetoes this direction"},
+{id:"e5",sec:"IMPULSE SYSTEM",text:"Neither the higher nor intermediate impulse vetoes this direction"},
 {id:"e6",sec:"VALUE ZONE",text:"Price vs value fits the strategy (inside the zone for pullbacks; away from it for reversals)"},
 {id:"e7",sec:"EXIT PLAN",text:"If a divergence is the trigger, the mandatory tests pass (including the zero-line crossing)"},
 {id:"e16",sec:"RISK",text:"R:R ≥ 1:2"},
@@ -1130,7 +1136,7 @@ const tradeFormFromRecord=t=>{
 
     const sysVal=form.tradingSystem;
     const tradeFrames=stackFrames(form.watchTimeframes);
-    const tradeEntryFrame=form.timeframe||tradeFrames[2];
+    const tradeEntryFrame=tradeFrames[2];
     const tradeLifeIndex=lifeLog.find(e=>e.date===form.date);
     const linkedReadiness=tradeLifeIndex?liReadiness(tradeLifeIndex.total):(form.readiness?+form.readiness:null);
     const showRoss=sysVal==="Joe Ross"||sysVal==="Hybrid";
@@ -1211,7 +1217,9 @@ const tradeFormFromRecord=t=>{
       if(!editId&&!tradeLifeIndex){showToast("SAVE THIS DATE'S LIFE INDEX BEFORE LOGGING THE TRADE");return;}
       if((form.result!==""||form.pnl!==""||form.exitPrice!==""||form.exitReason)&&!form.closedDate){showToast("ADD CLOSING DATE FOR A CLOSED TRADE");return;}
       if(sysVal==="Hybrid"&&!form.entryThesis.trim()){showToast("HYBRID REQUIRES AN ENTRY THESIS");return;}
-      const t={...form,pair:form.pair.toUpperCase(),id:editId||(Date.now()+Math.random()),lifeIndexTotal:tradeLifeIndex?String(tradeLifeIndex.total):form.lifeIndexTotal,readiness:tradeLifeIndex?String(liReadiness(tradeLifeIndex.total)):form.readiness,outcome:getOut(form.result),rr:autoRR()||form.rr,entryQuality:String(qScore),entryQualityMax:String(info.max),impulseVeto:(sysVal!=="Joe Ross"&&elderBlocked(form))?"Yes":"No"};
+      const tradeFields={...form};
+      delete tradeFields.fromWatchlist;
+      const t={...tradeFields,pair:form.pair.toUpperCase(),id:editId||(Date.now()+Math.random()),lifeIndexTotal:tradeLifeIndex?String(tradeLifeIndex.total):form.lifeIndexTotal,readiness:tradeLifeIndex?String(liReadiness(tradeLifeIndex.total)):form.readiness,outcome:getOut(form.result),rr:autoRR()||form.rr,entryQuality:String(qScore),entryQualityMax:String(info.max),impulseVeto:(sysVal!=="Joe Ross"&&elderBlocked(form))?"Yes":"No"};
       await saveTrades(editId?trades.map(x=>x.id===editId?t:x):[t,...trades]);
       setForm(BLANK);setOpen(false);setEditId(null);showToast(editId?"UPDATED":"SAVED");
       setOpenMonths(prev=>new Set(prev).add(monthKey(t.date)));
@@ -1256,10 +1264,10 @@ const tradeFormFromRecord=t=>{
         <div><label className="fl">CLOSING DATE</label><input type="date" value={form.closedDate||""} onChange={e=>F("closedDate",e.target.value)} /></div>
         <div><label className="fl">PAIR</label><input value={form.pair} onChange={e=>F("pair",e.target.value)} placeholder="EURUSD"/></div>
         <div><label className="fl">SESSION</label><select value={form.session} onChange={e=>F("session",e.target.value)}>{SESSIONS.map(o=><option key={o}>{o}</option>)}</select></div>
-        <div><label className="fl">TIMEFRAME STACK</label><select value={WATCH_TIMEFRAME_SETS.includes(form.watchTimeframes)?form.watchTimeframes:stackForEntryTf(form.timeframe)} onChange={e=>{const stack=e.target.value;setForm(p=>({...p,watchTimeframes:stack,timeframe:stackEntryTf(stack)}));}}>{WATCH_TIMEFRAME_SETS.map(stack=><option key={stack}>{stack}</option>)}</select></div>
-        <div><label className="fl">ENTRY TF</label><input readOnly value={tradeEntryFrame} style={{color:"#777"}}/></div>
-        <div><label className="fl">DIRECTION</label><select value={form.direction} onChange={e=>F("direction",e.target.value)}><option>Long</option><option>Short</option></select></div>
-        <div><label className="fl">HTF BIAS</label><select value={form.htf} onChange={e=>F("htf",e.target.value)}><option>Bullish</option><option>Bearish</option><option>Neutral</option></select></div>
+        <div><label className="fl">TIMEFRAME STACK{form.fromWatchlist?" · FROM WATCHLIST":""}</label><select value={WATCH_TIMEFRAME_SETS.includes(form.watchTimeframes)?form.watchTimeframes:stackForEntryTf(form.timeframe)} disabled={!!form.fromWatchlist} onChange={e=>{const stack=e.target.value;setForm(p=>({...p,watchTimeframes:stack,timeframe:stackEntryTf(stack)}));}}>{WATCH_TIMEFRAME_SETS.map(stack=><option key={stack}>{stack}</option>)}</select></div>
+        <div><label className="fl">ENTRY TIMEFRAME</label><input readOnly value={tradeEntryFrame} style={{color:"#777"}}/></div>
+        <div><label className="fl">TRADE DIRECTION</label><select value={form.direction} onChange={e=>F("direction",e.target.value)}><option>Long</option><option>Short</option></select></div>
+        <div><label className="fl">HIGHER-TF BIAS ({tradeFrames[0].toUpperCase()})</label><select value={form.htf} onChange={e=>F("htf",e.target.value)}><option>Bullish</option><option>Bearish</option><option>Neutral</option></select></div>
         </div>
 
         <div className="sec">MARKET STATE — set this first; it decides which strategies fit</div>
@@ -1312,24 +1320,24 @@ const tradeFormFromRecord=t=>{
               {form.elderStrategy&&<div style={{fontSize:10,color:"#666",marginBottom:8,lineHeight:1.5}}>{STRAT_HINTS[form.elderStrategy]}</div>}
 
               {inRange&&<div style={{padding:"7px 10px",background:"#0a0a14",border:"1px solid #1a1a33",marginBottom:8,fontSize:10,color:"#8899cc",lineHeight:1.5}}>RANGE — Elder drops trend-following tools here (EMAs, the value zone, MACD lines): they whipsaw in ranges. The oscillator carries the trade, so record the extreme under Screen 2. The impulse veto still applies.</div>}
-              <div className="sec">ELDER SCREEN 1 — WEEKLY TIDE{sysVal==="Hybrid"?" (required for Hybrid)":""}</div>
+              <div className="sec">ELDER SCREEN 1 — {tradeFrames[0].toUpperCase()} TREND{sysVal==="Hybrid"?" (required for Hybrid)":""}</div>
               <div className="frow">
-              <div><label className="fl">MACD-HISTOGRAM SLOPE</label><select value={form.macdSlope} onChange={e=>F("macdSlope",e.target.value)}>{MACD_SLOPE.map(o=><option key={o}>{o}</option>)}</select></div>
-              <div><label className="fl">13-WEEK EMA</label><select value={form.ema13} onChange={e=>F("ema13",e.target.value)}>{EMA13.map(o=><option key={o}>{o}</option>)}</select></div>
+              <div><label className="fl">MACD-HISTOGRAM SLOPE ({tradeFrames[0].toUpperCase()})</label><select value={form.macdSlope} onChange={e=>F("macdSlope",e.target.value)}>{MACD_SLOPE.map(o=><option key={o}>{o}</option>)}</select></div>
+              <div><label className="fl">13-PERIOD EMA ({tradeFrames[0].toUpperCase()})</label><select value={form.ema13} onChange={e=>F("ema13",e.target.value)}>{EMA13.map(o=><option key={o}>{o}</option>)}</select></div>
               </div>
-              <div className="sec">SCREEN 2 — DAILY WAVE</div>
+              <div className="sec">SCREEN 2 — {tradeFrames[1].toUpperCase()} WAVE</div>
               <div className="frow">
-              <div><label className="fl">FORCE INDEX (2-DAY)</label><select value={form.forceIndex} onChange={e=>F("forceIndex",e.target.value)}>{FORCE_INDEX.map(o=><option key={o}>{o}</option>)}</select></div>
+              <div><label className="fl">FORCE INDEX (2-BAR)</label><select value={form.forceIndex} onChange={e=>F("forceIndex",e.target.value)}>{FORCE_INDEX.map(o=><option key={o}>{o}</option>)}</select></div>
               <div><label className="fl">OSCILLATOR</label><select value={form.oscType} onChange={e=>F("oscType",e.target.value)}>{OSC_TYPE.map(o=><option key={o}>{o}</option>)}</select></div>
               <div><label className="fl">READING</label><input value={form.oscReading} onChange={e=>F("oscReading",e.target.value)} placeholder="e.g. 18 oversold"/></div>
-              <div><label className="fl">OSCILLATOR EXTREME</label>{Sel("oscExtreme",OSC_EXTREME)}</div>
-              <div><label className="fl">PULLBACK AGAINST TREND?</label><select value={form.pullback} onChange={e=>F("pullback",e.target.value)}>{PULLBACK.map(o=><option key={o}>{o}</option>)}</select></div>
+              <div><label className="fl">{form.oscType==="Stochastic"?"STOCHASTIC":"OSCILLATOR"} EXTREME ({tradeFrames[1].toUpperCase()})</label>{Sel("oscExtreme",OSC_EXTREME)}</div>
+              <div><label className="fl">PULLBACK AGAINST HIGHER-TF TREND?</label><select value={form.pullback} onChange={e=>F("pullback",e.target.value)}>{PULLBACK.map(o=><option key={o}>{o}</option>)}</select></div>
               </div>
-              <div className="sec">SCREEN 3 — IMPULSE (WEEKLY AND DAILY) &amp; PRICE VS VALUE</div>
+              <div className="sec">SCREEN 3 — IMPULSE ({tradeFrames[0].toUpperCase()} &amp; {tradeFrames[1].toUpperCase()}) &amp; PRICE VS VALUE</div>
               <div className="frow">
-              <div><label className="fl">WEEKLY IMPULSE</label>{Sel("weeklyImpulse",IMPULSE_OPTS)}</div>
-              <div><label className="fl">DAILY IMPULSE</label>{Sel("dailyImpulse",IMPULSE_OPTS)}</div>
-              <div><label className="fl">DAILY PRICE VS VALUE</label>{Sel("priceVsValue",PRICE_VS_VALUE)}</div>
+              <div><label className="fl">IMPULSE ({tradeFrames[0].toUpperCase()})</label>{Sel("weeklyImpulse",IMPULSE_OPTS)}</div>
+              <div><label className="fl">IMPULSE ({tradeFrames[1].toUpperCase()})</label>{Sel("dailyImpulse",IMPULSE_OPTS)}</div>
+              <div><label className="fl">PRICE VS VALUE ({tradeFrames[1].toUpperCase()})</label>{Sel("priceVsValue",PRICE_VS_VALUE)}</div>
               </div>
               {elderBlocked(computedForm)&&(
                 <div style={{padding:"8px 10px",background:"#2a0000",border:"1px solid #660000",marginBottom:8,fontSize:10,color:"#ff6655",fontWeight:"bold"}}>
@@ -1402,9 +1410,9 @@ const tradeFormFromRecord=t=>{
 
                     <div className="sec">EXECUTION & NUMBERS</div>
                     <div className="frow">
-                    {[["entry","ENTRY"],["sl","STOP"],["tp","TAKE PROFIT"],["exitPrice","EXIT PRICE (if ≠ TP)"],["result","RESULT (R)"],["pnl","P&L ($)"]].map(([k,l])=>(<div key={k}><label className="fl">{l}</label><input type="number" step="any" value={form[k]} onChange={e=>F(k,e.target.value)}/></div>))}
+                    {[["entry","ENTRY / TRIGGER PRICE"],["sl","STOP LOSS"],["tp",`TAKE PROFIT (${tradeFrames[0].toUpperCase()} CHART)`],["exitPrice","EXIT PRICE (if ≠ TP)"],["result","RESULT (R)"],["pnl","P&L ($)"]].map(([k,l])=>(<div key={k}><label className="fl">{l}</label><input type="number" step="any" value={form[k]} onChange={e=>F(k,e.target.value)}/></div>))}
                     <div><label className="fl">R:R (AUTO)</label><input readOnly value={autoRR()} style={{color:"#9aa7b4"}} placeholder="auto"/></div>
-                    <div><label className="fl">POSITION SIZE (units/lots)</label><input type="number" step="any" value={form.positionSize} onChange={e=>F("positionSize",e.target.value)}/></div>
+                    <div><label className="fl">POSITION SIZE (UNITS)</label><input type="number" step="any" value={form.positionSize} onChange={e=>F("positionSize",e.target.value)}/></div>
                     <div>
                     <label className="fl">EXIT REASON</label>
                     <select value={form.exitReason} onChange={e=>F("exitReason",e.target.value)}>
@@ -1484,14 +1492,14 @@ const tradeFormFromRecord=t=>{
             </div>
             {isOpen&&(
               <div style={{overflowX:"auto"}}>
-              <table><thead><tr>{["#","OPENED","CLOSED","PAIR","SYS","TF","STACK","DIR","SETUP","ENTRY TYPE","SCORE","READY / LI","3SCR","R:R","RESULT","P&L","OVN FIN","NET P&L","EXIT REASON","VOL","NEWS","RULES","TAGS","HIGHER","INTERMEDIATE","ENTRY","EXIT",""].map((h,i)=><th key={i}>{h}</th>)}</tr></thead>
-              <tbody>{arr.map((t,i)=>{const net=netD(t);const isSel=t.id===selId;const si=scoreInfo(t);const chartFrames=stackFrames(t.watchTimeframes);const chartEntryFrame=t.timeframe||chartFrames[2];const chartHigher=t.chartHigher||t.chartWeekly||"",chartIntermediate=t.chartIntermediate||t.chartDaily||"",chartEntry=t.chartEntry||t.chartUrl||"",chartExit=t.chartExit||t.chartPost||"";return(
+              <table><thead><tr>{["#","OPENED","CLOSED","PAIR","SYS","ENTRY TF","STACK","TRADE DIR","SETUP","ENTRY TYPE","SCORE","READY / LI","3SCR","R:R","RESULT","P&L","OVN FIN","NET P&L","EXIT REASON","VOL","NEWS","RULES","TAGS","HIGHER","INTERMEDIATE","ENTRY","EXIT",""].map((h,i)=><th key={i}>{h}</th>)}</tr></thead>
+              <tbody>{arr.map((t,i)=>{const net=netD(t);const isSel=t.id===selId;const si=scoreInfo(t);const chartFrames=stackFrames(WATCH_TIMEFRAME_SETS.includes(t.watchTimeframes)?t.watchTimeframes:stackForEntryTf(t.timeframe));const chartEntryFrame=chartFrames[2];const chartHigher=t.chartHigher||t.chartWeekly||"",chartIntermediate=t.chartIntermediate||t.chartDaily||"",chartEntry=t.chartEntry||t.chartUrl||"",chartExit=t.chartExit||t.chartPost||"";return(
                 <tr key={t.id} ref={el=>{rowRefs.current[t.id]=el;}} onClick={()=>setSelId(t.id)}
                 style={isSel?{background:"#1a0f00",outline:"1px solid #f2a447",outlineOffset:"-1px",cursor:"pointer"}:{cursor:"pointer"}}>
                 <td style={{color:isSel?"#f2a447":"#333"}}>{isSel?"▸":arr.length-i}</td><td style={{color:"#9aa7b4"}}>{t.date}</td><td style={{color:"#9aa7b4"}}>{t.closedDate||"—"}</td>
                 <td style={{color:"#f2a447",fontWeight:"bold"}}>{t.pair}</td>
                 <td><SysBadge sys={t.tradingSystem}/></td>
-                <td style={{color:"#8794a1"}}>{t.timeframe}</td>
+                <td style={{color:"#8794a1"}}>{chartEntryFrame}</td>
                 <td style={{color:"#748291",fontSize:9,whiteSpace:"nowrap"}}>{t.watchTimeframes||stackForEntryTf(t.timeframe)}</td>
                 <td><span className={t.direction==="Long"?"long":"short"}>{(t.direction||"").toUpperCase()}</span></td>
                 <td style={{fontSize:10,color:"#f2a447"}}>{t.tradingSystem==="Elder"?elderSetupLabel(t):(t.rhType||"").replace(" Long","↑").replace(" Short","↓")}</td>
@@ -1642,7 +1650,7 @@ const tradeFormFromRecord=t=>{
       <Kpi l="PROFIT FACTOR" v={profitFactor(closedTrades)===Infinity?"∞":profitFactor(closedTrades).toFixed(2)} c={profitFactor(closedTrades)>=1.5?"#58c99a":profitFactor(closedTrades)>=1?"#efbb62":"#ed7070"}/>
       <Kpi l="MAX DRAWDOWN" v={f2(maxDD(closedTrades))+"R"} c="#ed7070"/>
       </div><div className="panel" style={{marginBottom:1}}><div className="ph">BY SESSION</div><BT rows={mkBD(SESSIONS,t=>t.session)}/></div><div className="panel" style={{marginBottom:1}}><div className="ph">CUMULATIVE R · ALL CLOSED TRADES</div><Sparkline trades={closedTrades} deposits={deposits||[]}/></div><div className="panel"><div className="ph">MONTHLY</div><table><thead><tr>{["MONTH","N","WIN%","TOTAL R","NET P&L"].map(h=><th key={h}>{h}</th>)}</tr></thead><tbody>{Object.entries(monthMap).sort((a,b)=>b[0].localeCompare(a[0])).map(([m,d])=>(<tr key={m}><td style={{color:"#f2a447",fontWeight:"bold"}}>{m}</td><td>{d.n}</td><td style={{color:d.n&&d.w/d.n>=.5?"#58c99a":"#ed7070"}}>{d.n?(d.w/d.n*100).toFixed(0)+"%":"--"}</td><td style={{color:d.r>=0?"#58c99a":"#ed7070"}}>{f2(d.r)}R</td><td style={{color:d.pnl>=0?"#58c99a":"#ed7070"}}>{d.pnl?fPnl(d.pnl):"--"}</td></tr>))}</tbody></table></div></div>)}
-      {tab==="system"&&(<div><div className="panel" style={{marginBottom:1}}><div className="ph">SYSTEMS + OVERALL — CLOSED TRADES</div><div className="g2">{[...SYSTEMS.map(sys=>({label:sys,arr:closedTrades.filter(t=>(t.tradingSystem||"Joe Ross")===sys)})),{label:"OVERALL",arr:closedTrades}].map(({label,arr})=>{const pf=profitFactor(arr);return <div key={label} style={{padding:10,borderBottom:"1px solid #111"}}><div style={{fontSize:10,letterSpacing:1,color:label==="OVERALL"?"#fff":"#f2a447",marginBottom:6}}>{label.toUpperCase()} · {arr.length} TRADES</div><div style={{fontSize:10,color:"#9aa7b4",lineHeight:2}}>WIN RATE <b style={{color:wRate(arr)>=.5?"#58c99a":"#ed7070"}}>{(wRate(arr)*100).toFixed(1)}%</b><br/>TOTAL R <b style={{color:totR(arr)>=0?"#58c99a":"#ed7070"}}>{f2(totR(arr))}R</b><br/>EXPECTANCY <b>{expectancy(arr)}R</b><br/>PROFIT FACTOR <b>{pf===Infinity?"∞":pf.toFixed(2)}</b><br/>MAX DRAWDOWN <b style={{color:"#ed7070"}}>{f2(maxDD(arr))}R</b></div></div>})}</div><div style={{marginTop:8}}><BT rows={bySystem}/></div></div><div className="g2" style={{marginBottom:1}}><div className="panel"><div className="ph">BY ELDER STRATEGY</div><BT rows={mkBD(ELDER_STRATS,t=>t.elderStrategy)}/></div><div className="panel"><div className="ph">BY MARKET STATE</div><BT rows={mkBD(MARKET_STATES,t=>t.marketState)}/></div></div><div className="g2" style={{marginBottom:1}}><div className="panel"><div className="ph">BY Rh TYPE (JOE ROSS)</div><BT rows={mkBD(RH_TYPES,t=>t.rhType).filter(r=>r.label!=="None")}/></div><div className="panel"><div className="ph">BY DAILY IMPULSE COLOUR (ELDER / HYBRID)</div><BT rows={mkBD(["Green","Red","Blue"],t=>impColor(dailyImp(t)))}/></div></div><div className="panel"><div className="ph">BY PIVOT WIDTH (JOE ROSS)</div><BT rows={mkBD(PIVOT_W,t=>t.pivotWidth)} colorFn={l=>l==="Tight"?"#58c99a":l==="Wide"?"#ed7070":null}/></div></div>)}
+      {tab==="system"&&(<div><div className="panel" style={{marginBottom:1}}><div className="ph">SYSTEMS + OVERALL — CLOSED TRADES</div><div className="g2">{[...SYSTEMS.map(sys=>({label:sys,arr:closedTrades.filter(t=>(t.tradingSystem||"Joe Ross")===sys)})),{label:"OVERALL",arr:closedTrades}].map(({label,arr})=>{const pf=profitFactor(arr);return <div key={label} style={{padding:10,borderBottom:"1px solid #111"}}><div style={{fontSize:10,letterSpacing:1,color:label==="OVERALL"?"#fff":"#f2a447",marginBottom:6}}>{label.toUpperCase()} · {arr.length} TRADES</div><div style={{fontSize:10,color:"#9aa7b4",lineHeight:2}}>WIN RATE <b style={{color:wRate(arr)>=.5?"#58c99a":"#ed7070"}}>{(wRate(arr)*100).toFixed(1)}%</b><br/>TOTAL R <b style={{color:totR(arr)>=0?"#58c99a":"#ed7070"}}>{f2(totR(arr))}R</b><br/>EXPECTANCY <b>{expectancy(arr)}R</b><br/>PROFIT FACTOR <b>{pf===Infinity?"∞":pf.toFixed(2)}</b><br/>MAX DRAWDOWN <b style={{color:"#ed7070"}}>{f2(maxDD(arr))}R</b></div></div>})}</div><div style={{marginTop:8}}><BT rows={bySystem}/></div></div><div className="g2" style={{marginBottom:1}}><div className="panel"><div className="ph">BY ELDER STRATEGY</div><BT rows={mkBD(ELDER_STRATS,t=>t.elderStrategy)}/></div><div className="panel"><div className="ph">BY MARKET STATE</div><BT rows={mkBD(MARKET_STATES,t=>t.marketState)}/></div></div><div className="g2" style={{marginBottom:1}}><div className="panel"><div className="ph">BY Rh TYPE (JOE ROSS)</div><BT rows={mkBD(RH_TYPES,t=>t.rhType).filter(r=>r.label!=="None")}/></div><div className="panel"><div className="ph">BY INTERMEDIATE IMPULSE COLOUR (ELDER / HYBRID)</div><BT rows={mkBD(["Green","Red","Blue"],t=>impColor(intermediateImp(t)))}/></div></div><div className="panel"><div className="ph">BY PIVOT WIDTH (JOE ROSS)</div><BT rows={mkBD(PIVOT_W,t=>t.pivotWidth)} colorFn={l=>l==="Tight"?"#58c99a":l==="Wide"?"#ed7070":null}/></div></div>)}
       {tab==="heatmap"&&(<div><div className="panel" style={{marginBottom:1}}><div className="ph">DAY OF WEEK</div><div style={{display:"grid",gridTemplateColumns:"repeat(5,1fr)",gap:4}}>{DAYS.map((d,i)=>(<HeatCell key={d} label={d} arr={dayArr(i)}/>))}</div></div><div className="panel" style={{marginBottom:1}}><div className="ph">CALENDAR MONTH</div><div style={{display:"grid",gridTemplateColumns:"repeat(6,1fr)",gap:4}}>{MNTHS.map((m,i)=>(<HeatCell key={m} label={m} arr={mthArr(i)}/>))}</div></div><div className="panel" style={{marginBottom:1}}><div className="ph">BY YEAR</div>{!years.length?<div style={{color:"#748291",fontSize:10}}>NO DATA</div>:<div style={{display:"grid",gridTemplateColumns:"repeat(auto-fill,minmax(120px,1fr))",gap:4}}>{years.map(y=>(<HeatCell key={y} label={y} arr={closedTrades.filter(t=>(t.closedDate||t.date)?.startsWith(y))}/>))}</div>}</div><div className="panel"><div className="ph">WEEKLY (LAST 12 WEEKS)</div>{!getWeeks().length?<div style={{color:"#748291",fontSize:10}}>NO DATA</div>:<div style={{display:"grid",gridTemplateColumns:"repeat(auto-fill,minmax(80px,1fr))",gap:4}}>{getWeeks().map(([wk,arr])=>(<HeatCell key={wk} label={wk.slice(5)} arr={arr}/>))}</div>}</div></div>)}
       {tab==="rules"&&(<div><div className="g3" style={{marginBottom:1}}>{rulesData.map(g=>(<div key={g.label} className="panel"><div className="ph">{g.label}</div>{g.n===0?<div style={{color:"#748291",fontSize:10}}>NO DATA</div>:<div><div style={{fontSize:28,fontWeight:"bold",color:g.color,marginBottom:4}}>{g.wr}%</div><div style={{fontSize:10,color:"#8794a1"}}>WIN RATE</div><div style={{height:1,background:"#111",margin:"8px 0"}}/><div style={{fontSize:13,color:+g.r>=0?"#58c99a":"#ed7070"}}>{f2(g.r)}R</div><div style={{fontSize:10,color:"#8794a1",marginTop:4}}>{g.n} TRADES</div></div>}</div>))}</div><div className="panel"><div className="ph">FULL BREAKDOWN</div><BT rows={rulesData.filter(r=>r.n>0)} colorFn={l=>l==="FOLLOWED"?"#58c99a":l==="BROKEN"?"#ed7070":"#efbb62"}/></div></div>)}
       {tab==="exits"&&(()=>{
@@ -1905,15 +1913,15 @@ const tradeFormFromRecord=t=>{
           </div>
           <div style={{fontSize:10,color:"#666",marginBottom:8}}>{chk.reasons[0]}</div>
           <div className="frow">
-          <div><label className="fl">DIRECTION ({watchFrames(r)[0]})</label>{S(r,"side",WATCH_SIDES)}</div>
+          <div><label className="fl">TRADE DIRECTION ({watchFrames(r)[0]})</label>{S(r,"side",WATCH_SIDES)}</div>
           <div><label className="fl">IMPULSE ({watchFrames(r)[0]})</label>{S(r,"wImp",WATCH_IMP)}</div>
           <div><label className="fl">IMPULSE ({watchFrames(r)[1]})</label>{S(r,"dImp",WATCH_IMP)}</div>
-          <div><label className="fl">STOCHASTIC ({watchFrames(r)[1]})</label>{S(r,"stoch",WATCH_STOCH)}</div>
+          <div><label className="fl">STOCHASTIC EXTREME ({watchFrames(r)[1]})</label>{S(r,"stoch",WATCH_STOCH)}</div>
           </div>
           <div className="frow">
-          <div><label className="fl">TRIGGER</label><input type="number" step="any" value={r.trigger} onChange={e=>upd(r.id,"trigger",e.target.value)}/></div>
-          <div><label className="fl">STOP</label><input type="number" step="any" value={r.stop} onChange={e=>upd(r.id,"stop",e.target.value)}/></div>
-          <div><label className="fl">TARGET ({watchFrames(r)[0].toUpperCase()} CHART)</label><input type="number" step="any" value={r.target} onChange={e=>upd(r.id,"target",e.target.value)}/></div>
+          <div><label className="fl">ENTRY / TRIGGER PRICE</label><input type="number" step="any" value={r.trigger} onChange={e=>upd(r.id,"trigger",e.target.value)}/></div>
+          <div><label className="fl">STOP LOSS</label><input type="number" step="any" value={r.stop} onChange={e=>upd(r.id,"stop",e.target.value)}/></div>
+          <div><label className="fl">TAKE PROFIT ({watchFrames(r)[0].toUpperCase()} CHART)</label><input type="number" step="any" value={r.target} onChange={e=>upd(r.id,"target",e.target.value)}/></div>
           <div><label className="fl">NEXT CHECK · {cadence.label}</label><input type="datetime-local" value={r.next?(String(r.next).length===10?r.next+"T00:00":r.next):""} onChange={e=>upd(r.id,"next",e.target.value)} title={"Preset to "+cadence.interval+" in local time; adjust if needed."}/></div>
           </div>
           {(plan.rr!==null||size)&&(
