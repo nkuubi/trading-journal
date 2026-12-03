@@ -479,7 +479,7 @@ const CHECKS_ELDER=[
   {id:"e1",sec:"SCREEN 1 — HIGHER TIMEFRAME",text:"Higher-timeframe trend/MACD-Histogram direction identified"},
 {id:"e2",sec:"SCREEN 2 — INTERMEDIATE TIMEFRAME",text:"Intermediate oscillator (Stochastic/RSI) pulls against higher-timeframe trend"},
 {id:"e3",sec:"SCREEN 2 — INTERMEDIATE TIMEFRAME",text:"Not trading against the higher-timeframe trend"},
-{id:"e4",sec:"SCREEN 3 — ENTRY",text:"Intraday breakout / trailing buy-stop or sell-stop set"},
+{id:"e4",sec:"SCREEN 3 — ENTRY",text:"Buy stop above the previous entry-timeframe bar high for a long, or sell stop below its low for a short"},
 {id:"e5",sec:"IMPULSE SYSTEM",text:"Neither the higher nor intermediate impulse vetoes this direction"},
 {id:"e6",sec:"VALUE ZONE",text:"Price vs value fits the strategy (inside the zone for pullbacks; away from it for reversals)"},
 {id:"e7",sec:"EXIT PLAN",text:"If a divergence is the trigger, the mandatory tests pass (including the zero-line crossing)"},
@@ -1324,6 +1324,7 @@ const tradeFormFromRecord=t=>{
               <div className="frow">
               <div><label className="fl">MACD-HISTOGRAM SLOPE ({tradeFrames[0].toUpperCase()})</label><select value={form.macdSlope} onChange={e=>F("macdSlope",e.target.value)}>{MACD_SLOPE.map(o=><option key={o}>{o}</option>)}</select></div>
               <div><label className="fl">13-PERIOD EMA ({tradeFrames[0].toUpperCase()})</label><select value={form.ema13} onChange={e=>F("ema13",e.target.value)}>{EMA13.map(o=><option key={o}>{o}</option>)}</select></div>
+              <div><label className="fl">IMPULSE ({tradeFrames[0].toUpperCase()})</label>{Sel("weeklyImpulse",IMPULSE_OPTS)}</div>
               </div>
               <div className="sec">SCREEN 2 — {tradeFrames[1].toUpperCase()} WAVE</div>
               <div className="frow">
@@ -1332,10 +1333,6 @@ const tradeFormFromRecord=t=>{
               <div><label className="fl">READING</label><input value={form.oscReading} onChange={e=>F("oscReading",e.target.value)} placeholder="e.g. 18 oversold"/></div>
               <div><label className="fl">{form.oscType==="Stochastic"?"STOCHASTIC":"OSCILLATOR"} EXTREME ({tradeFrames[1].toUpperCase()})</label>{Sel("oscExtreme",OSC_EXTREME)}</div>
               <div><label className="fl">PULLBACK AGAINST HIGHER-TF TREND?</label><select value={form.pullback} onChange={e=>F("pullback",e.target.value)}>{PULLBACK.map(o=><option key={o}>{o}</option>)}</select></div>
-              </div>
-              <div className="sec">SCREEN 3 — IMPULSE ({tradeFrames[0].toUpperCase()} &amp; {tradeFrames[1].toUpperCase()}) &amp; PRICE VS VALUE</div>
-              <div className="frow">
-              <div><label className="fl">IMPULSE ({tradeFrames[0].toUpperCase()})</label>{Sel("weeklyImpulse",IMPULSE_OPTS)}</div>
               <div><label className="fl">IMPULSE ({tradeFrames[1].toUpperCase()})</label>{Sel("dailyImpulse",IMPULSE_OPTS)}</div>
               <div><label className="fl">PRICE VS VALUE ({tradeFrames[1].toUpperCase()})</label>{Sel("priceVsValue",PRICE_VS_VALUE)}</div>
               </div>
@@ -1344,6 +1341,17 @@ const tradeFormFromRecord=t=>{
                 IMPULSE VETO — {form.direction==="Long"?"buying":"shorting"} is not permitted: {vetoReason(computedForm)}. Elder forbids new {form.direction==="Long"?"buys while either chart is red":"shorts while either chart is green"}.
                 </div>
               )}
+              <div className="sec">SCREEN 3 — ENTRY PREPARATION ({tradeFrames[2].toUpperCase()})</div>
+              <div style={{padding:"8px 10px",background:"#0a0a0a",border:"1px solid #252525",marginBottom:8,fontSize:10,color:"#c6b284",lineHeight:1.6}}>
+                {form.direction==="Long"?`LONG ENTRY: place a buy stop just above the previous ${tradeFrames[2]} bar's high.`:`SHORT ENTRY: place a sell stop just below the previous ${tradeFrames[2]} bar's low.`} Record the planned trigger, protective stop, and target before entry.
+              </div>
+              <div className="frow">
+              <div><label className="fl">PLANNED ENTRY / TRIGGER PRICE ({tradeFrames[2].toUpperCase()})</label><input type="number" step="any" value={form.entry} onChange={e=>F("entry",e.target.value)}/></div>
+              <div><label className="fl">INITIAL STOP LOSS</label><input type="number" step="any" value={form.sl} onChange={e=>F("sl",e.target.value)}/></div>
+              <div><label className="fl">TAKE PROFIT ({tradeFrames[0].toUpperCase()} CHART)</label><input type="number" step="any" value={form.tp} onChange={e=>F("tp",e.target.value)}/></div>
+              <div><label className="fl">PLANNED R:R (AUTO)</label><input readOnly value={autoRR()} style={{color:"#9aa7b4"}} placeholder="auto"/></div>
+              <div><label className="fl">POSITION SIZE (UNITS)</label><input type="number" step="any" value={form.positionSize} onChange={e=>F("positionSize",e.target.value)}/></div>
+              </div>
 
               {(form.elderStrategy==="False breakout + divergence"||form.elderStrategy==="Fade an extreme")&&(<>
                 <div className="sec">DIVERGENCE EVIDENCE — the mandatory tests must pass; the quality tests are only ideals</div>
@@ -1408,11 +1416,12 @@ const tradeFormFromRecord=t=>{
                       </div>
                     )}
 
-                    <div className="sec">EXECUTION & NUMBERS</div>
+                    <div className="sec">{showElder?"EXIT DETAILS & RESULTS":"EXECUTION & RESULTS"}</div>
                     <div className="frow">
-                    {[["entry","ENTRY / TRIGGER PRICE"],["sl","STOP LOSS"],["tp",`TAKE PROFIT (${tradeFrames[0].toUpperCase()} CHART)`],["exitPrice","EXIT PRICE (if ≠ TP)"],["result","RESULT (R)"],["pnl","P&L ($)"]].map(([k,l])=>(<div key={k}><label className="fl">{l}</label><input type="number" step="any" value={form[k]} onChange={e=>F(k,e.target.value)}/></div>))}
-                    <div><label className="fl">R:R (AUTO)</label><input readOnly value={autoRR()} style={{color:"#9aa7b4"}} placeholder="auto"/></div>
-                    <div><label className="fl">POSITION SIZE (UNITS)</label><input type="number" step="any" value={form.positionSize} onChange={e=>F("positionSize",e.target.value)}/></div>
+                    {!showElder&&[["entry","ENTRY / TRIGGER PRICE"],["sl","STOP LOSS"],["tp","TAKE PROFIT ("+tradeFrames[0].toUpperCase()+" CHART)"]].map(([k,l])=>(<div key={k}><label className="fl">{l}</label><input type="number" step="any" value={form[k]} onChange={e=>F(k,e.target.value)}/></div>))}
+                    {[["exitPrice","EXIT PRICE (if ≠ TP)"],["result","RESULT (R)"],["pnl","P&L ($)"]].map(([k,l])=>(<div key={k}><label className="fl">{l}</label><input type="number" step="any" value={form[k]} onChange={e=>F(k,e.target.value)}/></div>))}
+                    {!showElder&&<div><label className="fl">R:R (AUTO)</label><input readOnly value={autoRR()} style={{color:"#9aa7b4"}} placeholder="auto"/></div>}
+                    {!showElder&&<div><label className="fl">POSITION SIZE (UNITS)</label><input type="number" step="any" value={form.positionSize} onChange={e=>F("positionSize",e.target.value)}/></div>}
                     <div>
                     <label className="fl">EXIT REASON</label>
                     <select value={form.exitReason} onChange={e=>F("exitReason",e.target.value)}>
