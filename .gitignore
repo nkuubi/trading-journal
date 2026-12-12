@@ -1,3 +1,4 @@
 git
 git.pub
 *.kate-swp
+/dist/

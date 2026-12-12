@@ -1,7 +1,8 @@
 # Trading Journal (Rh + Elder, v10)
 
 Data is stored in Supabase (Postgres), scoped per signed-in user via Row
-Level Security — syncs across devices once you're logged in on each.
+Level Security. The app also keeps a per-user local copy in IndexedDB and
+queues edits made offline; queued changes sync when the app is online again.
 
 ## 1. Create the Supabase project
 1. https://supabase.com → New project.
@@ -17,6 +18,23 @@ Level Security — syncs across devices once you're logged in on each.
     npm install
     npm run dev
 Sign up once (Sign Up tab in the app), confirm the email if required, sign in.
+
+## Offline use
+1. Sign in while online at least once on each device.
+2. Open `/app` once while online so the app shell and data are cached.
+3. On supported browsers, install the journal from the browser's install
+   option. The journal and previously loaded account data remain available
+   offline; AI review and other network services still require a connection.
+4. Changes saved offline are queued on that device. The header shows pending
+   changes and automatically syncs when connectivity returns or you return to
+   the app. While open and online, it checks for updates from other devices
+   every 15 seconds. Use **SYNC** to pull immediately or retry manually. Sign
+   in as the same Supabase user on each device.
+
+The local copy is tied to that browser profile. Clearing site data or using a
+different browser removes or separates that copy; keep normal backups as well.
+If the same data category is edited offline on multiple devices, the last
+change synced replaces that category's older copy.
 
 ## 3. Deploy to Vercel
 1. Push this folder to a GitHub repo.

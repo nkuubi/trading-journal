@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useCallback, useRef } from "react";
-import { supabase } from "./supabaseClient.js";
+import { supabase, supabaseConfigError } from "./supabaseClient.js";
 
 /* helpers */
 const f2=n=>(n>=0?"+":"")+( +n||0).toFixed(2);
@@ -86,27 +86,167 @@ const doCSV=trades=>{
   const a=document.createElement("a");a.href=u;a.download="trades_"+today()+".csv";document.body.appendChild(a);a.click();
   setTimeout(()=>{URL.revokeObjectURL(u);document.body.removeChild(a);},200);
 };
-/* Supabase-backed key/value store. Each row is (user_id, key) -> jsonb value,
- *   scoped by Row Level Security so a signed-in user only ever sees their own
- *   rows — see supabase/schema.sql. Values round-trip as plain JS values since
- *   the column is jsonb (no manual JSON.stringify/parse needed). */
-async function load(k,fb){
+const LOCAL_DB_NAME="trading-journal-local-v1";
+const LOCAL_STORE="kv";
+let localDbPromise;
+const pushQueues=new Map();
+/* Timestamps of writes made by this tab, so Realtime echoes can be ignored.
+ *   Postgres formats them differently from toISOString(), so compare instants. */
+const ownWrites=new Set();
+const sameTime=(a,b)=>Date.parse(a)===Date.parse(b);
+function localDb(){
+  if(!("indexedDB" in window))return Promise.reject(new Error("This browser does not support offline storage."));
+  if(!localDbPromise)localDbPromise=new Promise((resolve,reject)=>{
+    const request=indexedDB.open(LOCAL_DB_NAME,1);
+    request.onupgradeneeded=()=>request.result.createObjectStore(LOCAL_STORE,{keyPath:"id"});
+    request.onsuccess=()=>resolve(request.result);
+    request.onerror=()=>reject(request.error||new Error("Could not open offline storage."));
+  });
+  return localDbPromise;
+}
+async function localRead(userId,key){
+  const db=await localDb();
+  return new Promise((resolve,reject)=>{
+    const request=db.transaction(LOCAL_STORE,"readonly").objectStore(LOCAL_STORE).get(userId+":"+key);
+    request.onsuccess=()=>resolve(request.result||null);
+    request.onerror=()=>reject(request.error||new Error("Could not read offline storage."));
+  });
+}
+async function localWrite(record){
+  const db=await localDb();
+  return new Promise((resolve,reject)=>{
+    const transaction=db.transaction(LOCAL_STORE,"readwrite");
+    transaction.objectStore(LOCAL_STORE).put(record);
+    transaction.oncomplete=()=>resolve();
+    transaction.onerror=()=>reject(transaction.error||new Error("Could not save offline data."));
+    transaction.onabort=()=>reject(transaction.error||new Error("Offline data save was cancelled."));
+  });
+}
+async function localPending(userId){
+  const db=await localDb();
+  return new Promise((resolve,reject)=>{
+    const request=db.transaction(LOCAL_STORE,"readonly").objectStore(LOCAL_STORE).getAll();
+    request.onsuccess=()=>resolve(request.result.filter(row=>row.userId===userId&&row.pending));
+    request.onerror=()=>reject(request.error||new Error("Could not read pending offline changes."));
+  });
+}
+async function publishSyncState(userId,state,error){
+  let pendingCount=0;
+  let nextState=state,nextError=error||"";
+  try{pendingCount=(await localPending(userId)).length;}
+  catch(storageError){
+    nextState="error";
+    nextError=nextError||storageError?.message||String(storageError);
+  }
+  window.dispatchEvent(new CustomEvent("journal-sync-state",{detail:{userId,state:nextState,pendingCount,error:nextError}}));
+}
+async function currentUserId(){
+  const {data:{session}}=await supabase.auth.getSession();
+  return session?.user?.id||null;
+}
+function pushLocalRecord(record){
+  const queueKey=record.userId+":"+record.key;
+  const previous=pushQueues.get(queueKey)||Promise.resolve();
+  const current=previous.catch(()=>{}).then(()=>pushLocalRecordNow(record));
+  pushQueues.set(queueKey,current);
+  return current.finally(()=>{
+    if(pushQueues.get(queueKey)===current)pushQueues.delete(queueKey);
+  });
+}
+async function pushLocalRecordNow(record){
+  const {data:{session}}=await supabase.auth.getSession();
+  if(session?.user?.id!==record.userId)throw new Error("Sign in to the same account to sync this device.");
+  ownWrites.add(Date.parse(record.updatedAt));
+  const{error}=await supabase.from("kv").upsert(
+    {user_id:session.user.id,key:record.key,value:record.value,updated_at:record.updatedAt},
+    {onConflict:"user_id,key"}
+  );
+  if(error)throw error;
+  const latest=await localRead(record.userId,record.key);
+  if(latest?.revision===record.revision){
+    latest.pending=false;
+    await localWrite(latest);
+  }
+  return true;
+}
+async function syncPending(userId,{pull=false}={}){
+  if(!userId)return false;
+  if(!navigator.onLine){await publishSyncState(userId,"offline");return false;}
   try{
-    const {data,error}=await supabase.from("kv").select("value").eq("key",k).maybeSingle();
-    if(error||!data)return fb;
-    return data.value??fb;
-  }catch{return fb;}
+    const pending=await localPending(userId);
+    if(!pending.length&&!pull)return true;
+    await publishSyncState(userId,pending.length?"syncing":"synced");
+    for(const record of pending)await pushLocalRecord(record);
+    const remaining=await localPending(userId);
+    await publishSyncState(userId,remaining.length?"pending":"synced");
+    if(!remaining.length&&(pull||pending.length)){
+      window.dispatchEvent(new CustomEvent("journal-refresh-data",{detail:{userId}}));
+    }
+    return remaining.length===0;
+  }catch(error){
+    await publishSyncState(userId,navigator.onLine?"error":"offline",error?.message||String(error));
+    return false;
+  }
+}
+/* Supabase remains the shared source of truth. IndexedDB keeps a per-user
+ *   local copy and pending writes, so reads and writes work without a network. */
+async function load(k,fb){
+  let userId=null,local=null;
+  try{
+    userId=await currentUserId();
+    if(!userId)return fb;
+    local=await localRead(userId,k);
+    if(local?.pending)return local.value??fb;
+    if(!navigator.onLine)return local?.value??fb;
+  }catch(error){
+    if(userId)await publishSyncState(userId,"error",error?.message||String(error));
+    if(!navigator.onLine)return local?.value??fb;
+  }
+  let data;
+  try{
+    const result=await supabase.from("kv").select("value,updated_at").eq("key",k).maybeSingle();
+    const {error}=result;
+    if(error)throw error;
+    data=result.data;
+  }catch(error){
+    if(userId)await publishSyncState(userId,navigator.onLine?"error":"offline",error?.message||String(error));
+    return local?.value??fb;
+  }
+  if(userId){
+    const latest=await localRead(userId,k).catch(()=>null);
+    if(latest&&(latest.pending||latest.revision!==local?.revision))return latest.value??fb;
+  }
+  if(!data)return local?.value??fb;
+  const value=data.value??fb;
+  if(userId){
+    try{
+      await localWrite({id:userId+":"+k,userId,key:k,value,updatedAt:data.updated_at||new Date().toISOString(),pending:false});
+    }catch(error){
+      await publishSyncState(userId,"error",error?.message||String(error));
+    }
+  }
+  return value;
 }
 async function sv(k,v){
+  let userId;
   try{
-    const {data:{user}}=await supabase.auth.getUser();
-    if(!user)return false;
-    const{error}=await supabase.from("kv").upsert(
-      {user_id:user.id,key:k,value:v,updated_at:new Date().toISOString()},
-                                                  {onConflict:"user_id,key"}
-    );
-    return!error;
-  }catch{return false;}
+    userId=await currentUserId();
+    if(!userId)return false;
+    const record={id:userId+":"+k,userId,key:k,value:v,updatedAt:new Date().toISOString(),revision:crypto.randomUUID(),pending:true};
+    await localWrite(record);
+    await publishSyncState(userId,navigator.onLine?"pending":"offline");
+    if(!navigator.onLine)return true;
+    try{
+      await pushLocalRecord(record);
+      await publishSyncState(userId,"synced");
+    }catch(error){
+      await publishSyncState(userId,navigator.onLine?"pending":"offline",error?.message||String(error));
+    }
+    return true;
+  }catch(error){
+    if(userId)await publishSyncState(userId,"error",error?.message||String(error));
+    return false;
+  }
 }
 
 const DEF_ACCS=["PROP FIRM","DEMO"];
@@ -505,13 +645,13 @@ const BLANK={date:today(),closedDate:"",pair:"",session:"London",timeframe:"H1",
   positionSize:"",
   entry:"",sl:"",tp:"",exitPrice:"",exitReason:"",stopHandling:"",result:"",pnl:"",rr:"",overnightFin:"",lifeIndexTotal:"",
   readiness:"",readinessNote:"",emoPre:"Calm",emoPost:"Neutral",tags:"",chartHigher:"",chartIntermediate:"",chartEntry:"",chartExit:"",chartWeekly:"",chartDaily:"",chartUrl:"",chartPost:"",notes:""};
-const tradeFormFromRecord=t=>{
-  const stack=WATCH_TIMEFRAME_SETS.includes(t.watchTimeframes)?t.watchTimeframes:stackForEntryTf(t.timeframe);
-  return {...BLANK,...t,watchTimeframes:stack,timeframe:t.timeframe||stackEntryTf(stack),
-    chartHigher:t.chartHigher||t.chartWeekly||"",chartIntermediate:t.chartIntermediate||t.chartDaily||"",
-    chartEntry:t.chartEntry||t.chartUrl||"",chartExit:t.chartExit||t.chartPost||"",
-    chartWeekly:"",chartDaily:"",chartUrl:"",chartPost:""};
-};
+  const tradeFormFromRecord=t=>{
+    const stack=WATCH_TIMEFRAME_SETS.includes(t.watchTimeframes)?t.watchTimeframes:stackForEntryTf(t.timeframe);
+    return {...BLANK,...t,watchTimeframes:stack,timeframe:t.timeframe||stackEntryTf(stack),
+      chartHigher:t.chartHigher||t.chartWeekly||"",chartIntermediate:t.chartIntermediate||t.chartDaily||"",
+      chartEntry:t.chartEntry||t.chartUrl||"",chartExit:t.chartExit||t.chartPost||"",
+      chartWeekly:"",chartDaily:"",chartUrl:"",chartPost:""};
+  };
 
   const CSS=[
     "*{box-sizing:border-box;margin:0;padding:0}body{background:#000;color:#f2a447;font-family:'Courier New',monospace}",
@@ -786,7 +926,7 @@ const tradeFormFromRecord=t=>{
   }
 
   /* APP */
-  function JournalApp(){
+  function JournalApp({userId}){
     const [page,setPage]=useState("dash");
     const [account,setAccount]=useState("PROP FIRM");
     const [accounts,setAccounts]=useState(DEF_ACCS);
@@ -812,26 +952,91 @@ const tradeFormFromRecord=t=>{
       window.addEventListener("keydown",fn);return()=>window.removeEventListener("keydown",fn);
     },[]);
 
-    const loadAll=useCallback(async acc=>{
-      setLoading(true);const K=acKey(acc);
+    const loadSeq=useRef(0);
+    const loadAll=useCallback(async(acc,{silent=false}={})=>{
+      const seq=++loadSeq.current;
+      if(!silent)setLoading(true);
+      const K=acKey(acc);
       const [t,c,r,g,s,accs,li,dep,wl]=await Promise.all([
         load(K+":t",[]),load(K+":c",[]),load(K+":r",{daily:[],weekly:[]}),
-                                                             load(K+":g",{monthlyR:20,weeklyR:5,winRate:55,monthlyTrades:20}),
-                                                             load(K+":s",{dailyLimit:3,monthlyLimit:6}),load("app:accounts",DEF_ACCS),
-                                                             load(K+":li",[]),
-                                                             load(K+":dep",[]),load(K+":wl",{rows:[],equity:""}),
+                                                         load(K+":g",{monthlyR:20,weeklyR:5,winRate:55,monthlyTrades:20}),
+                                                         load(K+":s",{dailyLimit:3,monthlyLimit:6}),load("app:accounts",DEF_ACCS),
+                                                         load(K+":li",[]),
+                                                         load(K+":dep",[]),load(K+":wl",{rows:[],equity:""}),
       ]);
+      if(seq!==loadSeq.current)return;
       setTrades(t);setCheckLog(c);setReviews(r);setGoals(g);setSettings(s);
-      setAccounts(accs);setLifeLog(li);setDeposits(dep);setWatch(wl&&Array.isArray(wl.rows)?wl:{rows:[],equity:""});
+      setAccounts(accs);setLifeLog(li);setDeposits(dep);
+      if(!watchTimer.current)setWatch(wl&&Array.isArray(wl.rows)?wl:{rows:[],equity:""});
       setLoading(false);
     },[]);
 
     useEffect(()=>{loadAll(account);},[account,loadAll]);
+    useEffect(()=>{
+      let active=true;
+      let checking=false;
+      const keys=()=>accountSyncKeys(account);
+      const checkForRemoteChanges=async()=>{
+        if(checking||!active||!navigator.onLine||document.visibilityState!=="visible")return;
+        checking=true;
+        try{
+          await syncPending(userId);
+          const {data,error}=await supabase.from("kv").select("key,updated_at").in("key",keys());
+          if(error)throw error;
+          const timestamps=new Map((data||[]).map(row=>[row.key,row.updated_at]));
+          for(const key of keys()){
+            const remoteUpdatedAt=timestamps.get(key);
+            if(!remoteUpdatedAt)continue;
+            const local=await localRead(userId,key);
+            if(!local||(!local.pending&&!sameTime(local.updatedAt,remoteUpdatedAt))){
+              if(active)loadAll(account,{silent:true});
+              break;
+            }
+          }
+        }catch(error){
+          await publishSyncState(userId,"error",error?.message||String(error));
+        }finally{
+          checking=false;
+        }
+      };
+      let debounce;
+      const keySet=new Set(keys());
+      const channel=supabase.channel("kv-sync:"+userId+":"+account)
+      .on("postgres_changes",{event:"*",schema:"public",table:"kv",filter:"user_id=eq."+userId},payload=>{
+        const row=payload.new;
+        if(!row||!keySet.has(row.key)||ownWrites.has(Date.parse(row.updated_at)))return;
+        clearTimeout(debounce);
+        debounce=setTimeout(()=>{if(active)loadAll(account,{silent:true});},100);
+      })
+      /* Catch up on anything missed before (re)connecting. */
+      .subscribe(status=>{if(status==="SUBSCRIBED")checkForRemoteChanges();});
+      /* Fallback in case the socket drops or Realtime is not enabled. */
+      const timer=window.setInterval(checkForRemoteChanges,15000);
+      window.addEventListener("online",checkForRemoteChanges);
+      window.addEventListener("focus",checkForRemoteChanges);
+      document.addEventListener("visibilitychange",checkForRemoteChanges);
+      return()=>{
+        active=false;
+        clearTimeout(debounce);
+        supabase.removeChannel(channel);
+        window.clearInterval(timer);
+        window.removeEventListener("online",checkForRemoteChanges);
+        window.removeEventListener("focus",checkForRemoteChanges);
+        document.removeEventListener("visibilitychange",checkForRemoteChanges);
+      };
+    },[account,loadAll,userId]);
+    useEffect(()=>{
+      const refresh=e=>{
+        if(e.detail?.userId===userId)loadAll(account,{silent:true});
+      };
+      window.addEventListener("journal-refresh-data",refresh);
+      return()=>window.removeEventListener("journal-refresh-data",refresh);
+    },[account,loadAll,userId]);
     const K=acKey(account);
     const showToast=msg=>{setToast(msg);setTimeout(()=>setToast(""),2500);};
     const saveTrades=async t=>{setTrades(t);const ok=await sv(K+":t",t);if(!ok)showToast("SAVE FAILED");return ok;};
     const saveDeposits=async d=>{setDeposits(d);const ok=await sv(K+":dep",d);if(!ok)showToast("SAVE FAILED");return ok;};
-    const saveWatch=w=>{setWatch(w);clearTimeout(watchTimer.current);watchTimer.current=setTimeout(()=>sv(K+":wl",w),500);};
+    const saveWatch=w=>{setWatch(w);clearTimeout(watchTimer.current);watchTimer.current=setTimeout(()=>{watchTimer.current=null;sv(K+":wl",w);},250);};
     const saveCheckLog=async c=>{setCheckLog(c);await sv(K+":c",c);};
     const saveReviews=async r=>{setReviews(r);await sv(K+":r",r);};
     const saveGoals=async g=>{setGoals(g);await sv(K+":g",g);};
@@ -895,6 +1100,10 @@ const tradeFormFromRecord=t=>{
     );
   }
   function acKey(a){return"acc:"+a.replace(/\s+/g,"_");}
+  function accountSyncKeys(a){
+    const key=acKey(a);
+    return[key+":t",key+":c",key+":r",key+":g",key+":s","app:accounts",key+":li",key+":dep",key+":wl"];
+  }
 
   /* DASHBOARD */
   function Dashboard({trades,goals,deposits,settings,onOpenLog}){
@@ -932,15 +1141,15 @@ const tradeFormFromRecord=t=>{
       <div className="ph">{title}</div>
       <div style={{overflowX:"auto"}}><table><thead><tr>{["GROUP","N","WIN%","TOTAL R","EXPECTANCY","PF","AVG WIN","AVG LOSS","MAX DD"].map(h=><th key={h}>{h}</th>)}</tr></thead><tbody>
       {rows.map(({label,arr})=>{const s=perfStats(arr),low=s.n>0&&s.n<15;return <tr key={label}>
-        <td style={{color:"#f2a447",fontSize:10,whiteSpace:"nowrap"}}>{label}</td>
-        <td style={{color:low?"#efbb62":"#9aa7b4"}}>{s.n}{low?"*":""}</td>
-        <td style={{color:s.wr===null?"#555":low?"#9aa7b4":s.wr>=50?"#58c99a":"#ed7070"}}>{s.wr===null?"--":s.wr.toFixed(1)+"%"}</td>
-        <td style={{color:s.total===null?"#555":low?"#9aa7b4":s.total>=0?"#58c99a":"#ed7070"}}>{s.total===null?"--":f2(s.total)+"R"}</td>
-        <td style={{color:s.exp===null?"#555":low?"#9aa7b4":s.exp>=0?"#58c99a":"#ed7070"}}>{s.exp===null?"--":f2(s.exp)+"R"}</td>
-        <td style={{color:!s.resolved?"#555":low?"#9aa7b4":s.pf>=1.5?"#58c99a":s.pf>=1?"#efbb62":"#ed7070"}}>{s.resolved?(s.pf===Infinity?"∞":s.pf.toFixed(2)):"--"}</td>
-        <td style={{color:s.avgWin===null?"#555":"#58c99a"}}>{s.avgWin===null?"--":f2(s.avgWin)+"R"}</td>
-        <td style={{color:s.avgLoss===null?"#555":"#ed7070"}}>{s.avgLoss===null?"--":f2(s.avgLoss)+"R"}</td>
-        <td style={{color:s.dd===null?"#555":"#ed7070"}}>{s.dd===null?"--":f2(s.dd)+"R"}</td>
+      <td style={{color:"#f2a447",fontSize:10,whiteSpace:"nowrap"}}>{label}</td>
+      <td style={{color:low?"#efbb62":"#9aa7b4"}}>{s.n}{low?"*":""}</td>
+      <td style={{color:s.wr===null?"#555":low?"#9aa7b4":s.wr>=50?"#58c99a":"#ed7070"}}>{s.wr===null?"--":s.wr.toFixed(1)+"%"}</td>
+      <td style={{color:s.total===null?"#555":low?"#9aa7b4":s.total>=0?"#58c99a":"#ed7070"}}>{s.total===null?"--":f2(s.total)+"R"}</td>
+      <td style={{color:s.exp===null?"#555":low?"#9aa7b4":s.exp>=0?"#58c99a":"#ed7070"}}>{s.exp===null?"--":f2(s.exp)+"R"}</td>
+      <td style={{color:!s.resolved?"#555":low?"#9aa7b4":s.pf>=1.5?"#58c99a":s.pf>=1?"#efbb62":"#ed7070"}}>{s.resolved?(s.pf===Infinity?"∞":s.pf.toFixed(2)):"--"}</td>
+      <td style={{color:s.avgWin===null?"#555":"#58c99a"}}>{s.avgWin===null?"--":f2(s.avgWin)+"R"}</td>
+      <td style={{color:s.avgLoss===null?"#555":"#ed7070"}}>{s.avgLoss===null?"--":f2(s.avgLoss)+"R"}</td>
+      <td style={{color:s.dd===null?"#555":"#ed7070"}}>{s.dd===null?"--":f2(s.dd)+"R"}</td>
       </tr>;})}
       </tbody></table></div>
       {rows.some(({arr})=>arr.length>0&&arr.length<15)&&<div style={{fontSize:9,color:"#748291",marginTop:5}}>* Fewer than 15 closed trades; treat these figures as low-confidence.</div>}
@@ -952,10 +1161,10 @@ const tradeFormFromRecord=t=>{
       const used=Math.max(0,-realized),remaining=Math.max(0,limit-used),pct=limit?Math.min(100,used/limit*100):0;
       const color=!limit?"#748291":used>=limit?"#ed7070":pct>=70?"#efbb62":"#58c99a";
       return <div style={{padding:10,border:"1px solid #26323e",borderRadius:5,background:"#10171e"}} key={label}>
-        <div style={{fontSize:10,color:"#9aa7b4",letterSpacing:1}}>{label}</div>
-        <div style={{fontSize:18,fontWeight:700,color,margin:"5px 0"}}>{f2(realized)}R <span style={{fontSize:10,fontWeight:400,color:"#748291"}}>closed net</span></div>
-        <div style={{height:5,background:"#202a34",borderRadius:3,overflow:"hidden"}}><div style={{width:pct+"%",height:"100%",background:color}}/></div>
-        <div style={{fontSize:9,color:"#9aa7b4",marginTop:5}}>{limit?`${f2(used)}R of ${f2(limit)}R loss limit used · ${f2(remaining)}R remaining`:"LOSS LIMIT NOT SET"}</div>
+      <div style={{fontSize:10,color:"#9aa7b4",letterSpacing:1}}>{label}</div>
+      <div style={{fontSize:18,fontWeight:700,color,margin:"5px 0"}}>{f2(realized)}R <span style={{fontSize:10,fontWeight:400,color:"#748291"}}>closed net</span></div>
+      <div style={{height:5,background:"#202a34",borderRadius:3,overflow:"hidden"}}><div style={{width:pct+"%",height:"100%",background:color}}/></div>
+      <div style={{fontSize:9,color:"#9aa7b4",marginTop:5}}>{limit?`${f2(used)}R of ${f2(limit)}R loss limit used · ${f2(remaining)}R remaining`:"LOSS LIMIT NOT SET"}</div>
       </div>;
     };
     const totalDeposited=(deposits||[]).filter(d=>d.type==="Deposit").reduce((s,d)=>s+(+d.amount||0),0);
@@ -972,95 +1181,95 @@ const tradeFormFromRecord=t=>{
     return(
       <div>
       <div className="panel" style={{marginBottom:8}}>
-        <div style={{display:"flex",alignItems:"center",gap:10,flexWrap:"wrap"}}>
-          <div style={{flex:1,minWidth:180}}><div className="ph" style={{marginBottom:2}}>PERFORMANCE SCOPE</div><div style={{fontSize:10,color:"#9aa7b4"}}>{scopedClosed.length} closed trades · {periodNames[period]} · {periodText}</div></div>
-          <div><label className="fl">PERIOD</label><select value={period} onChange={e=>setPeriod(e.target.value)} style={{width:"auto"}}>{[["30d","Last 30 days"],["month","This month"],["quarter","This quarter"],["year","This year"],["all","All history"]].map(([v,l])=><option key={v} value={v}>{l}</option>)}</select></div>
-          <div><label className="fl">SYSTEM</label><select value={systemFilter} onChange={e=>setSystemFilter(e.target.value)} style={{width:"auto"}}><option>All</option>{SYSTEMS.map(s=><option key={s}>{s}</option>)}</select></div>
-          <div><label className="fl">TIMEFRAME STACK</label><select value={stackFilter} onChange={e=>setStackFilter(e.target.value)} style={{width:"auto"}}><option>All</option>{WATCH_TIMEFRAME_SETS.map(s=><option key={s}>{s}</option>)}</select></div>
-        </div>
-        {scopedClosed.length>0&&scopedClosed.length<15&&<div style={{fontSize:9,color:"#efbb62",marginTop:6}}>Small sample: fewer than 15 closed trades in this scope.</div>}
+      <div style={{display:"flex",alignItems:"center",gap:10,flexWrap:"wrap"}}>
+      <div style={{flex:1,minWidth:180}}><div className="ph" style={{marginBottom:2}}>PERFORMANCE SCOPE</div><div style={{fontSize:10,color:"#9aa7b4"}}>{scopedClosed.length} closed trades · {periodNames[period]} · {periodText}</div></div>
+      <div><label className="fl">PERIOD</label><select value={period} onChange={e=>setPeriod(e.target.value)} style={{width:"auto"}}>{[["30d","Last 30 days"],["month","This month"],["quarter","This quarter"],["year","This year"],["all","All history"]].map(([v,l])=><option key={v} value={v}>{l}</option>)}</select></div>
+      <div><label className="fl">SYSTEM</label><select value={systemFilter} onChange={e=>setSystemFilter(e.target.value)} style={{width:"auto"}}><option>All</option>{SYSTEMS.map(s=><option key={s}>{s}</option>)}</select></div>
+      <div><label className="fl">TIMEFRAME STACK</label><select value={stackFilter} onChange={e=>setStackFilter(e.target.value)} style={{width:"auto"}}><option>All</option>{WATCH_TIMEFRAME_SETS.map(s=><option key={s}>{s}</option>)}</select></div>
+      </div>
+      {scopedClosed.length>0&&scopedClosed.length<15&&<div style={{fontSize:9,color:"#efbb62",marginTop:6}}>Small sample: fewer than 15 closed trades in this scope.</div>}
       </div>
 
       <div className="kgrid" style={{marginBottom:8}}>
-        <Kpi l="CLOSED TRADES" v={scopedClosed.length} c="#f2a447"/>
-        <Kpi l="WIN RATE" v={winRate} c={scopedClosed.length?(wRate(scopedClosed)>=.5?"#58c99a":"#ed7070"):"#748291"}/>
-        <Kpi l="EXPECTANCY" v={scopedClosed.length?f2(exp)+"R":"--"} c={!scopedClosed.length?"#748291":exp>0?"#58c99a":exp<0?"#ed7070":"#9aa7b4"}/>
-        <Kpi l="PROFIT FACTOR" v={!hasResolvedOutcome?"--":pf===Infinity?"∞":pf.toFixed(2)} c={!hasResolvedOutcome?"#748291":pf>=1.5?"#58c99a":pf>=1?"#efbb62":"#ed7070"}/>
-        <Kpi l="TOTAL R" v={scopedClosed.length?f2(totalR)+"R":"--"} c={!scopedClosed.length?"#748291":totalR>0?"#58c99a":totalR<0?"#ed7070":"#9aa7b4"}/>
-        <Kpi l="MAX DRAWDOWN" v={scopedClosed.length?f2(drawdown)+"R":"--"} c="#ed7070"/>
-        <Kpi l="NET P&L" v={scopedClosed.length?fPnl(netPnl):"--"} c={netPnl>=0?"#58c99a":"#ed7070"}/>
+      <Kpi l="CLOSED TRADES" v={scopedClosed.length} c="#f2a447"/>
+      <Kpi l="WIN RATE" v={winRate} c={scopedClosed.length?(wRate(scopedClosed)>=.5?"#58c99a":"#ed7070"):"#748291"}/>
+      <Kpi l="EXPECTANCY" v={scopedClosed.length?f2(exp)+"R":"--"} c={!scopedClosed.length?"#748291":exp>0?"#58c99a":exp<0?"#ed7070":"#9aa7b4"}/>
+      <Kpi l="PROFIT FACTOR" v={!hasResolvedOutcome?"--":pf===Infinity?"∞":pf.toFixed(2)} c={!hasResolvedOutcome?"#748291":pf>=1.5?"#58c99a":pf>=1?"#efbb62":"#ed7070"}/>
+      <Kpi l="TOTAL R" v={scopedClosed.length?f2(totalR)+"R":"--"} c={!scopedClosed.length?"#748291":totalR>0?"#58c99a":totalR<0?"#ed7070":"#9aa7b4"}/>
+      <Kpi l="MAX DRAWDOWN" v={scopedClosed.length?f2(drawdown)+"R":"--"} c="#ed7070"/>
+      <Kpi l="NET P&L" v={scopedClosed.length?fPnl(netPnl):"--"} c={netPnl>=0?"#58c99a":"#ed7070"}/>
       </div>
 
       <div className="panel" style={{marginBottom:8}}>
-        <div className="ph">RISK STATUS · CURRENT ACCOUNT · ALL SYSTEMS / STACKS</div>
-        <div className="g3">
-          {lossPanel("TODAY · "+todayKey,todayR,dailyLimit)}
-          {lossPanel("MONTH TO DATE · "+monthNow(),monthR,monthlyLimit)}
-          <div style={{padding:10,border:"1px solid #26323e",borderRadius:5,background:"#10171e"}}>
-            <div style={{fontSize:10,color:"#9aa7b4",letterSpacing:1}}>OPEN POSITIONS</div>
-            <div style={{fontSize:18,fontWeight:700,color:missingStopCount?"#ed7070":"#58c99a",margin:"5px 0"}}>{allOpenPositions.length}</div>
-            <div style={{fontSize:9,color:missingStopCount?"#ed7070":"#748291"}}>{missingStopCount?`${missingStopCount} missing a protective stop`:allOpenPositions.length?"All have a stop recorded":"No active trades"}</div>
-            <button className="btn" style={{marginTop:7}} onClick={onOpenLog}>VIEW TRADE LOG</button>
-          </div>
-        </div>
-        {(todayR<=-dailyLimit&&dailyLimit>0||monthR<=-monthlyLimit&&monthlyLimit>0)&&<div style={{marginTop:8,padding:"7px 9px",background:"#1a0000",border:"1px solid #660000",color:"#ed7070",fontSize:10}}>{todayR<=-dailyLimit&&dailyLimit>0?"DAILY LOSS LIMIT REACHED. ":""}{monthR<=-monthlyLimit&&monthlyLimit>0?"MONTHLY LOSS LIMIT REACHED.":""}</div>}
+      <div className="ph">RISK STATUS · CURRENT ACCOUNT · ALL SYSTEMS / STACKS</div>
+      <div className="g3">
+      {lossPanel("TODAY · "+todayKey,todayR,dailyLimit)}
+      {lossPanel("MONTH TO DATE · "+monthNow(),monthR,monthlyLimit)}
+      <div style={{padding:10,border:"1px solid #26323e",borderRadius:5,background:"#10171e"}}>
+      <div style={{fontSize:10,color:"#9aa7b4",letterSpacing:1}}>OPEN POSITIONS</div>
+      <div style={{fontSize:18,fontWeight:700,color:missingStopCount?"#ed7070":"#58c99a",margin:"5px 0"}}>{allOpenPositions.length}</div>
+      <div style={{fontSize:9,color:missingStopCount?"#ed7070":"#748291"}}>{missingStopCount?`${missingStopCount} missing a protective stop`:allOpenPositions.length?"All have a stop recorded":"No active trades"}</div>
+      <button className="btn" style={{marginTop:7}} onClick={onOpenLog}>VIEW TRADE LOG</button>
+      </div>
+      </div>
+      {(todayR<=-dailyLimit&&dailyLimit>0||monthR<=-monthlyLimit&&monthlyLimit>0)&&<div style={{marginTop:8,padding:"7px 9px",background:"#1a0000",border:"1px solid #660000",color:"#ed7070",fontSize:10}}>{todayR<=-dailyLimit&&dailyLimit>0?"DAILY LOSS LIMIT REACHED. ":""}{monthR<=-monthlyLimit&&monthlyLimit>0?"MONTHLY LOSS LIMIT REACHED.":""}</div>}
       </div>
 
       <div className="g2" style={{marginBottom:1}}>
-        {comparisonTable("SYSTEM PERFORMANCE · "+periodNames[period],systemRows)}
-        {comparisonTable("TIMEFRAME STACK PERFORMANCE · "+periodNames[period],stackRows)}
+      {comparisonTable("SYSTEM PERFORMANCE · "+periodNames[period],systemRows)}
+      {comparisonTable("TIMEFRAME STACK PERFORMANCE · "+periodNames[period],stackRows)}
       </div>
 
       <div className="g2" style={{marginBottom:1}}>
-        <div className="panel"><div className="ph">TRADE EQUITY · {periodNames[period]}</div><Sparkline trades={scopedClosed} mode={equityMode} onModeChange={setEquityMode}/></div>
-        <div className="panel">
-          <div className="ph">OUTCOME STREAM · LAST {outcomeStream.length} IN SCOPE</div>
-          {!outcomeStream.length?<div style={{color:"#748291",fontSize:10,textAlign:"center",padding:16}}>NO CLOSED TRADES IN THIS SCOPE</div>:<>
-            <div style={{display:"flex",flexWrap:"wrap",gap:3}}>{outcomeStream.map((t,i)=><div key={t.id||i} title={`${tradeStatDate(t)} · ${t.pair||""} · ${f2(+t.result||0)}R · ${t.outcome||"unknown"}`} style={{width:11,height:11,background:t.outcome==="win"?"#58c99a":t.outcome==="loss"?"#ed7070":"#6db6e8",opacity:(t.tradingSystem==="Elder"?t.tripleScreen==="3":(t.rhType&&t.rhType!=="None"))?1:0.45,outline:t.entryType?.includes("TTE")?"1px solid #fff":"none"}}/>)}</div>
-            <div style={{fontSize:9,color:"#748291",marginTop:7,display:"flex",gap:12,flexWrap:"wrap"}}><span style={{color:"#58c99a"}}>WIN</span><span style={{color:"#ed7070"}}>LOSS</span><span style={{color:"#6db6e8"}}>BREAKEVEN</span><span>DIM = weak setup</span><span>OUTLINE = TTE</span></div>
-          </>}
-        </div>
+      <div className="panel"><div className="ph">TRADE EQUITY · {periodNames[period]}</div><Sparkline trades={scopedClosed} mode={equityMode} onModeChange={setEquityMode}/></div>
+      <div className="panel">
+      <div className="ph">OUTCOME STREAM · LAST {outcomeStream.length} IN SCOPE</div>
+      {!outcomeStream.length?<div style={{color:"#748291",fontSize:10,textAlign:"center",padding:16}}>NO CLOSED TRADES IN THIS SCOPE</div>:<>
+      <div style={{display:"flex",flexWrap:"wrap",gap:3}}>{outcomeStream.map((t,i)=><div key={t.id||i} title={`${tradeStatDate(t)} · ${t.pair||""} · ${f2(+t.result||0)}R · ${t.outcome||"unknown"}`} style={{width:11,height:11,background:t.outcome==="win"?"#58c99a":t.outcome==="loss"?"#ed7070":"#6db6e8",opacity:(t.tradingSystem==="Elder"?t.tripleScreen==="3":(t.rhType&&t.rhType!=="None"))?1:0.45,outline:t.entryType?.includes("TTE")?"1px solid #fff":"none"}}/>)}</div>
+      <div style={{fontSize:9,color:"#748291",marginTop:7,display:"flex",gap:12,flexWrap:"wrap"}}><span style={{color:"#58c99a"}}>WIN</span><span style={{color:"#ed7070"}}>LOSS</span><span style={{color:"#6db6e8"}}>BREAKEVEN</span><span>DIM = weak setup</span><span>OUTLINE = TTE</span></div>
+      </>}
+      </div>
       </div>
 
       <div className="g2" style={{marginBottom:1}}>
-        <div className="panel">
-          <div className="ph">CURRENT MONTH TARGETS · {monthNow()}</div>
-          <div style={{fontSize:9,color:"#748291",marginBottom:8}}>Uses this month’s closed trades and the selected system / stack filters.</div>
-          <GoalBar label="R EARNED" cur={totR(monthScoped)} tgt={+goals.monthlyR||0} unit="R"/>
-          <GoalBar label="WIN RATE" cur={+(wRate(monthScoped)*100).toFixed(1)} tgt={+goals.winRate||0} unit="%"/>
-          <GoalBar label="CLOSED TRADES" cur={monthScoped.length} tgt={+goals.monthlyTrades||0} unit=""/>
-          <div style={{fontSize:9,color:"#748291"}}>n={monthScoped.length} closed trades</div>
-        </div>
-        <div className="panel">
-          <div className="ph">ACCOUNT CAPITAL · ALL HISTORY</div>
-          <div className="kgrid" style={{marginBottom:8}}>
-            <Kpi l="NET CAPITAL IN" v={usdBalance(netCapital)} c={netCapital>=0?"#6db6e8":"#ed7070"}/>
-            <Kpi l="REALIZED NET P&L" v={fPnl(allNetPnl)} c={allNetPnl>=0?"#58c99a":"#ed7070"}/>
-            <Kpi l="CURRENT BALANCE" v={usdBalance(currentBalance)} c={currentBalance>=0?"#58c99a":"#ed7070"}/>
-          </div>
-          {(deposits||[]).length>0&&<div style={{borderTop:"1px solid #202a34",paddingTop:7}}>
-            <div style={{fontSize:9,color:"#9aa7b4",letterSpacing:1,marginBottom:5}}>RECENT CAPITAL EVENTS</div>
-            {[...deposits].sort((a,b)=>(b.date||"").localeCompare(a.date||"")).slice(0,3).map((d,i)=><div key={d.id||i} style={{display:"flex",justifyContent:"space-between",fontSize:9,color:d.type==="Withdrawal"?"#ed7070":d.type==="Bonus"?"#6db6e8":"#9aa7b4",marginBottom:3}}><span>{d.date}</span><span>{d.type.toUpperCase()}</span><span>{d.type==="Withdrawal"?"−":"+"}${(+d.amount||0).toLocaleString(undefined,{minimumFractionDigits:2,maximumFractionDigits:2})}</span></div>)}
-          </div>}
-        </div>
+      <div className="panel">
+      <div className="ph">CURRENT MONTH TARGETS · {monthNow()}</div>
+      <div style={{fontSize:9,color:"#748291",marginBottom:8}}>Uses this month’s closed trades and the selected system / stack filters.</div>
+      <GoalBar label="R EARNED" cur={totR(monthScoped)} tgt={+goals.monthlyR||0} unit="R"/>
+      <GoalBar label="WIN RATE" cur={+(wRate(monthScoped)*100).toFixed(1)} tgt={+goals.winRate||0} unit="%"/>
+      <GoalBar label="CLOSED TRADES" cur={monthScoped.length} tgt={+goals.monthlyTrades||0} unit=""/>
+      <div style={{fontSize:9,color:"#748291"}}>n={monthScoped.length} closed trades</div>
+      </div>
+      <div className="panel">
+      <div className="ph">ACCOUNT CAPITAL · ALL HISTORY</div>
+      <div className="kgrid" style={{marginBottom:8}}>
+      <Kpi l="NET CAPITAL IN" v={usdBalance(netCapital)} c={netCapital>=0?"#6db6e8":"#ed7070"}/>
+      <Kpi l="REALIZED NET P&L" v={fPnl(allNetPnl)} c={allNetPnl>=0?"#58c99a":"#ed7070"}/>
+      <Kpi l="CURRENT BALANCE" v={usdBalance(currentBalance)} c={currentBalance>=0?"#58c99a":"#ed7070"}/>
+      </div>
+      {(deposits||[]).length>0&&<div style={{borderTop:"1px solid #202a34",paddingTop:7}}>
+      <div style={{fontSize:9,color:"#9aa7b4",letterSpacing:1,marginBottom:5}}>RECENT CAPITAL EVENTS</div>
+      {[...deposits].sort((a,b)=>(b.date||"").localeCompare(a.date||"")).slice(0,3).map((d,i)=><div key={d.id||i} style={{display:"flex",justifyContent:"space-between",fontSize:9,color:d.type==="Withdrawal"?"#ed7070":d.type==="Bonus"?"#6db6e8":"#9aa7b4",marginBottom:3}}><span>{d.date}</span><span>{d.type.toUpperCase()}</span><span>{d.type==="Withdrawal"?"−":"+"}${(+d.amount||0).toLocaleString(undefined,{minimumFractionDigits:2,maximumFractionDigits:2})}</span></div>)}
+      </div>}
+      </div>
       </div>
 
       <div className="panel">
-        <div style={{display:"flex",alignItems:"center",gap:8,marginBottom:8}}><div className="ph" style={{margin:0,flex:1}}>OPEN POSITIONS · CURRENT</div><button className="btn" onClick={onOpenLog}>OPEN TRADE LOG</button></div>
-        {!openPositions.length?<div style={{color:"#748291",fontSize:10,textAlign:"center",padding:14}}>NO OPEN POSITIONS FOR THESE FILTERS</div>:<div style={{overflowX:"auto"}}>
-          <table><thead><tr>{["OPENED","PAIR","SYSTEM","STACK","DIR","ENTRY","STOP","TARGET","R:R","STOP STATUS"].map(h=><th key={h}>{h}</th>)}</tr></thead><tbody>
-          {openPositions.map(t=><tr key={t.id}><td style={{color:"#9aa7b4"}}>{t.date||"--"}</td><td style={{color:"#f2a447",fontWeight:700}}>{t.pair}</td><td><SysBadge sys={systemOf(t)}/></td><td style={{fontSize:9,color:"#748291",whiteSpace:"nowrap"}}>{stackOf(t)}</td><td><span className={t.direction==="Long"?"long":"short"}>{(t.direction||"").toUpperCase()}</span></td><td>{t.entry||"--"}</td><td>{t.sl||"--"}</td><td>{t.tp||"--"}</td><td>{t.rr?t.rr+"x":"--"}</td><td style={{color:t.sl?"#58c99a":"#ed7070"}}>{t.sl?"SET":"MISSING"}</td></tr>)}
-          </tbody></table>
-        </div>}
+      <div style={{display:"flex",alignItems:"center",gap:8,marginBottom:8}}><div className="ph" style={{margin:0,flex:1}}>OPEN POSITIONS · CURRENT</div><button className="btn" onClick={onOpenLog}>OPEN TRADE LOG</button></div>
+      {!openPositions.length?<div style={{color:"#748291",fontSize:10,textAlign:"center",padding:14}}>NO OPEN POSITIONS FOR THESE FILTERS</div>:<div style={{overflowX:"auto"}}>
+      <table><thead><tr>{["OPENED","PAIR","SYSTEM","STACK","DIR","ENTRY","STOP","TARGET","R:R","STOP STATUS"].map(h=><th key={h}>{h}</th>)}</tr></thead><tbody>
+      {openPositions.map(t=><tr key={t.id}><td style={{color:"#9aa7b4"}}>{t.date||"--"}</td><td style={{color:"#f2a447",fontWeight:700}}>{t.pair}</td><td><SysBadge sys={systemOf(t)}/></td><td style={{fontSize:9,color:"#748291",whiteSpace:"nowrap"}}>{stackOf(t)}</td><td><span className={t.direction==="Long"?"long":"short"}>{(t.direction||"").toUpperCase()}</span></td><td>{t.entry||"--"}</td><td>{t.sl||"--"}</td><td>{t.tp||"--"}</td><td>{t.rr?t.rr+"x":"--"}</td><td style={{color:t.sl?"#58c99a":"#ed7070"}}>{t.sl?"SET":"MISSING"}</td></tr>)}
+      </tbody></table>
+      </div>}
       </div>
 
       <div className="panel">
-        <div className="ph">RECENT CLOSED TRADES · {periodNames[period]}</div>
-        {!periodClosedSorted.length?<div style={{color:"#748291",fontSize:10,textAlign:"center",padding:14}}>NO CLOSED TRADES IN THIS SCOPE</div>:<div style={{overflowX:"auto"}}>
-          <table><thead><tr>{["OPENED","CLOSED","PAIR","SYSTEM","STACK","DIR","SETUP","RESULT","NET P&L"].map(h=><th key={h}>{h}</th>)}</tr></thead><tbody>
-          {periodClosedSorted.slice(0,15).map(t=><tr key={t.id}><td style={{color:"#9aa7b4"}}>{t.date||"--"}</td><td style={{color:"#9aa7b4"}}>{t.closedDate||"--"}</td><td style={{color:"#f2a447",fontWeight:700}}>{t.pair}</td><td><SysBadge sys={systemOf(t)}/></td><td style={{fontSize:9,color:"#748291",whiteSpace:"nowrap"}}>{stackOf(t)}</td><td><span className={t.direction==="Long"?"long":"short"}>{(t.direction||"").toUpperCase()}</span></td><td style={{fontSize:10,color:"#f2a447"}}>{systemOf(t)==="Elder"?elderSetupLabel(t):(t.rhType||"--").replace(" Long","↑").replace(" Short","↓")}</td><td style={{color:+t.result>=0?"#58c99a":"#ed7070"}}>{f2(+t.result||0)}R</td><td style={{color:netD(t)>=0?"#58c99a":"#ed7070"}}>{fPnl(netD(t))}</td></tr>)}
-          </tbody></table>
-        </div>}
+      <div className="ph">RECENT CLOSED TRADES · {periodNames[period]}</div>
+      {!periodClosedSorted.length?<div style={{color:"#748291",fontSize:10,textAlign:"center",padding:14}}>NO CLOSED TRADES IN THIS SCOPE</div>:<div style={{overflowX:"auto"}}>
+      <table><thead><tr>{["OPENED","CLOSED","PAIR","SYSTEM","STACK","DIR","SETUP","RESULT","NET P&L"].map(h=><th key={h}>{h}</th>)}</tr></thead><tbody>
+      {periodClosedSorted.slice(0,15).map(t=><tr key={t.id}><td style={{color:"#9aa7b4"}}>{t.date||"--"}</td><td style={{color:"#9aa7b4"}}>{t.closedDate||"--"}</td><td style={{color:"#f2a447",fontWeight:700}}>{t.pair}</td><td><SysBadge sys={systemOf(t)}/></td><td style={{fontSize:9,color:"#748291",whiteSpace:"nowrap"}}>{stackOf(t)}</td><td><span className={t.direction==="Long"?"long":"short"}>{(t.direction||"").toUpperCase()}</span></td><td style={{fontSize:10,color:"#f2a447"}}>{systemOf(t)==="Elder"?elderSetupLabel(t):(t.rhType||"--").replace(" Long","↑").replace(" Short","↓")}</td><td style={{color:+t.result>=0?"#58c99a":"#ed7070"}}>{f2(+t.result||0)}R</td><td style={{color:netD(t)>=0?"#58c99a":"#ed7070"}}>{fPnl(netD(t))}</td></tr>)}
+      </tbody></table>
+      </div>}
       </div>
       </div>
     );
@@ -1343,7 +1552,7 @@ const tradeFormFromRecord=t=>{
               )}
               <div className="sec">SCREEN 3 — ENTRY PREPARATION ({tradeFrames[2].toUpperCase()})</div>
               <div style={{padding:"8px 10px",background:"#0a0a0a",border:"1px solid #252525",marginBottom:8,fontSize:10,color:"#c6b284",lineHeight:1.6}}>
-                {form.direction==="Long"?`LONG ENTRY: place a buy stop just above the previous ${tradeFrames[2]} bar's high.`:`SHORT ENTRY: place a sell stop just below the previous ${tradeFrames[2]} bar's low.`} Record the planned trigger, protective stop, and target before entry.
+              {form.direction==="Long"?`LONG ENTRY: place a buy stop just above the previous ${tradeFrames[2]} bar's high.`:`SHORT ENTRY: place a sell stop just below the previous ${tradeFrames[2]} bar's low.`} Record the planned trigger, protective stop, and target before entry.
               </div>
               <div className="frow">
               <div><label className="fl">PLANNED ENTRY / TRIGGER PRICE ({tradeFrames[2].toUpperCase()})</label><input type="number" step="any" value={form.entry} onChange={e=>F("entry",e.target.value)}/></div>
@@ -1696,6 +1905,8 @@ const tradeFormFromRecord=t=>{
   /* GOALS */
   function Goals({trades,goals,saveGoals,settings,saveSettings,showToast,mTrades}){
     const [fg,setFg]=useState({...goals});const[fs,setFs]=useState({...settings});
+    useEffect(()=>{setFg({...goals});},[JSON.stringify(goals)]);
+    useEffect(()=>{setFs({...settings});},[JSON.stringify(settings)]);
     return(
       <div className="g2" style={{alignItems:"start"}}>
       <div className="panel">
@@ -1964,63 +2175,63 @@ const tradeFormFromRecord=t=>{
     const loadLIEntry=entry=>{if(entry)setLiSel({...entry.selections});};
     return(
       <div>
-        <div className="panel" style={{marginBottom:1}}>
-        <div style={{display:"flex",gap:12,alignItems:"center",flexWrap:"wrap"}}>
-        <div><label className="fl">DATE</label><input type="date" value={liDate} onChange={e=>{setLiDate(e.target.value);const prev=lifeLog.find(x=>x.date===e.target.value);if(prev)loadLIEntry(prev);else setLiSel({});}} style={{width:140}}/></div>
-        <div style={{flex:1,textAlign:"center"}}>
-        <div style={{fontSize:11,color:"#9aa7b4",marginBottom:2}}>TOTAL SCORE</div>
-        <div style={{fontSize:32,fontWeight:"bold",color:liColor(totalLI)}}>{totalLI}<span style={{fontSize:14,color:"#748291"}}>/{liMax}</span></div>
+      <div className="panel" style={{marginBottom:1}}>
+      <div style={{display:"flex",gap:12,alignItems:"center",flexWrap:"wrap"}}>
+      <div><label className="fl">DATE</label><input type="date" value={liDate} onChange={e=>{setLiDate(e.target.value);const prev=lifeLog.find(x=>x.date===e.target.value);if(prev)loadLIEntry(prev);else setLiSel({});}} style={{width:140}}/></div>
+      <div style={{flex:1,textAlign:"center"}}>
+      <div style={{fontSize:11,color:"#9aa7b4",marginBottom:2}}>TOTAL SCORE</div>
+      <div style={{fontSize:32,fontWeight:"bold",color:liColor(totalLI)}}>{totalLI}<span style={{fontSize:14,color:"#748291"}}>/{liMax}</span></div>
+      </div>
+      <div style={{textAlign:"right"}}>
+      <div style={{fontSize:11,fontWeight:"bold",color:liColor(totalLI),letterSpacing:1,marginBottom:4}}>{liGate(totalLI)}</div>
+      <div style={{display:"flex",gap:6,justifyContent:"flex-end"}}>
+      <button className="btn bp" onClick={handleSaveLI}>SAVE</button>
+      {todayLI&&<button className="btn" onClick={()=>loadLIEntry(todayLI)}>LOAD TODAY</button>}
+      </div>
+      </div>
+      </div>
+      <div className="li-score-grid" style={{display:"grid",gridTemplateColumns:"repeat(4,1fr)",gap:8,marginTop:10}}>
+      {LI_DOMAINS.map(d=>{const ds=liDomScore(d,liSel);const pct=ds/d.max*100;return(<div key={d.id}><div style={{display:"flex",justifyContent:"space-between",fontSize:10,color:"#8794a1",marginBottom:2}}><span style={{color:d.color}}>{d.label}</span><span>{ds}/{d.max}</span></div><div style={{height:3,background:"#111"}}><div style={{width:pct+"%",height:3,background:d.color,transition:"width .2s"}}/></div></div>);})}
+      </div>
+      </div>
+      <div className="li-domain-grid" style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:1,background:"#111",marginBottom:1}}>
+      {LI_DOMAINS.map(d=>(
+        <div key={d.id} className="panel">
+        <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:8}}>
+        <span style={{fontSize:10,letterSpacing:2,color:d.color,fontWeight:"bold"}}>{d.label}</span>
+        <span style={{fontSize:16,fontWeight:"bold",color:liColor(liDomScore(d,liSel)/d.max*40)}}>{liDomScore(d,liSel)}<span style={{fontSize:10,color:"#748291"}}>/{d.max}</span></span>
         </div>
-        <div style={{textAlign:"right"}}>
-        <div style={{fontSize:11,fontWeight:"bold",color:liColor(totalLI),letterSpacing:1,marginBottom:4}}>{liGate(totalLI)}</div>
-        <div style={{display:"flex",gap:6,justifyContent:"flex-end"}}>
-        <button className="btn bp" onClick={handleSaveLI}>SAVE</button>
-        {todayLI&&<button className="btn" onClick={()=>loadLIEntry(todayLI)}>LOAD TODAY</button>}
-        </div>
-        </div>
-        </div>
-        <div className="li-score-grid" style={{display:"grid",gridTemplateColumns:"repeat(4,1fr)",gap:8,marginTop:10}}>
-        {LI_DOMAINS.map(d=>{const ds=liDomScore(d,liSel);const pct=ds/d.max*100;return(<div key={d.id}><div style={{display:"flex",justifyContent:"space-between",fontSize:10,color:"#8794a1",marginBottom:2}}><span style={{color:d.color}}>{d.label}</span><span>{ds}/{d.max}</span></div><div style={{height:3,background:"#111"}}><div style={{width:pct+"%",height:3,background:d.color,transition:"width .2s"}}/></div></div>);})}
-        </div>
-        </div>
-        <div className="li-domain-grid" style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:1,background:"#111",marginBottom:1}}>
-        {LI_DOMAINS.map(d=>(
-          <div key={d.id} className="panel">
-          <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:8}}>
-          <span style={{fontSize:10,letterSpacing:2,color:d.color,fontWeight:"bold"}}>{d.label}</span>
-          <span style={{fontSize:16,fontWeight:"bold",color:liColor(liDomScore(d,liSel)/d.max*40)}}>{liDomScore(d,liSel)}<span style={{fontSize:10,color:"#748291"}}>/{d.max}</span></span>
-          </div>
-          {d.metrics.map(m=>(
-            <div key={m.id} style={{marginBottom:10}}>
-            <div style={{fontSize:10,color:"#9aa7b4",marginBottom:4,letterSpacing:1}}>{m.label.toUpperCase()}</div>
-            <div style={{display:"flex",gap:3,flexWrap:"wrap"}}>
-            {m.opts.map(([label,pts])=>(
-              <button key={label} onClick={()=>setLiSel(p=>({...p,[m.id]:pts}))}
-              style={{padding:"2px 6px",border:"1px solid "+(liSel[m.id]===pts?d.color:"#222"),background:liSel[m.id]===pts?"#0a0a0a":"transparent",color:liSel[m.id]===pts?d.color:"#9aa7b4",fontSize:10,cursor:"pointer",fontFamily:"monospace",transition:"all .1s"}}>
-              {label} <span style={{color:"#748291",fontSize:10}}>({pts})</span>
-              </button>
-            ))}
-            </div>
-            </div>
+        {d.metrics.map(m=>(
+          <div key={m.id} style={{marginBottom:10}}>
+          <div style={{fontSize:10,color:"#9aa7b4",marginBottom:4,letterSpacing:1}}>{m.label.toUpperCase()}</div>
+          <div style={{display:"flex",gap:3,flexWrap:"wrap"}}>
+          {m.opts.map(([label,pts])=>(
+            <button key={label} onClick={()=>setLiSel(p=>({...p,[m.id]:pts}))}
+            style={{padding:"2px 6px",border:"1px solid "+(liSel[m.id]===pts?d.color:"#222"),background:liSel[m.id]===pts?"#0a0a0a":"transparent",color:liSel[m.id]===pts?d.color:"#9aa7b4",fontSize:10,cursor:"pointer",fontFamily:"monospace",transition:"all .1s"}}>
+            {label} <span style={{color:"#748291",fontSize:10}}>({pts})</span>
+            </button>
           ))}
+          </div>
           </div>
         ))}
         </div>
-        {lifeLog.length>0&&(
-          <div className="panel">
-          <div className="ph">HISTORY</div>
-          <table><thead><tr>{["DATE","TOTAL","SLEEP","PHYSICAL","MIND","FINANCIAL","GATE"].map(h=><th key={h}>{h}</th>)}</tr></thead>
-          <tbody>{lifeLog.slice(0,14).map((e,i)=>(
-            <tr key={i} style={{cursor:"pointer"}} onClick={()=>{setLiDate(e.date);loadLIEntry(e);}}>
-            <td style={{color:"#f2a447"}}>{e.date}</td>
-            <td style={{color:liColor(e.total),fontWeight:"bold"}}>{e.total}/{liMax}</td>
-            {LI_DOMAINS.map(d=>(<td key={d.id} style={{color:d.color}}>{e.domains?.[d.id]??"-"}/{d.max}</td>))}
-            <td style={{color:liColor(e.total),fontSize:10}}>{e.total>=32?"OPTIMAL":e.total>=24?"GOOD":e.total>=16?"MARGINAL":"POOR"}</td>
-            </tr>
-          ))}</tbody>
-          </table>
-          </div>
-        )}
+      ))}
+      </div>
+      {lifeLog.length>0&&(
+        <div className="panel">
+        <div className="ph">HISTORY</div>
+        <table><thead><tr>{["DATE","TOTAL","SLEEP","PHYSICAL","MIND","FINANCIAL","GATE"].map(h=><th key={h}>{h}</th>)}</tr></thead>
+        <tbody>{lifeLog.slice(0,14).map((e,i)=>(
+          <tr key={i} style={{cursor:"pointer"}} onClick={()=>{setLiDate(e.date);loadLIEntry(e);}}>
+          <td style={{color:"#f2a447"}}>{e.date}</td>
+          <td style={{color:liColor(e.total),fontWeight:"bold"}}>{e.total}/{liMax}</td>
+          {LI_DOMAINS.map(d=>(<td key={d.id} style={{color:d.color}}>{e.domains?.[d.id]??"-"}/{d.max}</td>))}
+          <td style={{color:liColor(e.total),fontSize:10}}>{e.total>=32?"OPTIMAL":e.total>=24?"GOOD":e.total>=16?"MARGINAL":"POOR"}</td>
+          </tr>
+        ))}</tbody>
+        </table>
+        </div>
+      )}
       </div>
     );
   }
@@ -2086,6 +2297,7 @@ const tradeFormFromRecord=t=>{
    *   direct visit/refresh on "/app" still loads the SPA instead of 404ing. */
   function AuthGate(){
     const [session,setSession]=useState(undefined); // undefined = loading, null = signed out
+    const [syncStatus,setSyncStatus]=useState({state:"checking",pendingCount:0,error:""});
     const [view,setView]=useState(()=>window.location.pathname.startsWith("/app")?"signin":"landing");
     const [mode,setMode]=useState("signin"); // signin | signup
     const [email,setEmail]=useState("");
@@ -2101,6 +2313,42 @@ const tradeFormFromRecord=t=>{
     },[]);
 
     useEffect(()=>{
+      const userId=session?.user?.id;
+      if(!userId)return;
+      let active=true;
+      const update=e=>{
+        if(e.detail?.userId===userId&&active)setSyncStatus(e.detail);
+      };
+        const online=()=>{
+          setSyncStatus(s=>({...s,state:"syncing",error:""}));
+          syncPending(userId,{pull:true});
+        };
+        const refresh=()=>{
+          if(navigator.onLine&&document.visibilityState==="visible")syncPending(userId,{pull:true});
+        };
+        const offline=()=>publishSyncState(userId,"offline");
+        window.addEventListener("journal-sync-state",update);
+        window.addEventListener("online",online);
+        window.addEventListener("focus",refresh);
+        document.addEventListener("visibilitychange",refresh);
+        window.addEventListener("offline",offline);
+        localPending(userId).then(rows=>{
+          if(active)setSyncStatus({state:navigator.onLine?(rows.length?"pending":"synced"):"offline",pendingCount:rows.length,error:""});
+        }).catch(error=>{
+          if(active)setSyncStatus({state:"error",pendingCount:0,error:error?.message||String(error)});
+        });
+        if(navigator.onLine)syncPending(userId);
+        return()=>{
+          active=false;
+          window.removeEventListener("journal-sync-state",update);
+          window.removeEventListener("online",online);
+          window.removeEventListener("focus",refresh);
+          document.removeEventListener("visibilitychange",refresh);
+          window.removeEventListener("offline",offline);
+        };
+    },[session?.user?.id]);
+
+    useEffect(()=>{
       const onPop=()=>setView(window.location.pathname.startsWith("/app")?"signin":"landing");
       window.addEventListener("popstate",onPop);
       return()=>window.removeEventListener("popstate",onPop);
@@ -2113,6 +2361,7 @@ const tradeFormFromRecord=t=>{
       e.preventDefault();
       setErr("");setNotice("");setBusy(true);
       try{
+        if(supabaseConfigError){setErr(supabaseConfigError);return;}
         const {error}=mode==="signin"
         ? await supabase.auth.signInWithPassword({email,password})
         : await supabase.auth.signUp({email,password});
@@ -2127,6 +2376,7 @@ const tradeFormFromRecord=t=>{
 
     const signInGoogle=async()=>{
       setErr("");
+      if(supabaseConfigError){setErr(supabaseConfigError);return;}
       try{
         const {error}=await supabase.auth.signInWithOAuth({
           provider:"google",
@@ -2197,10 +2447,14 @@ const tradeFormFromRecord=t=>{
       {/* Separate, muted account strip — intentionally its own row so it never
         competes with or overlaps the journal's own account/stats header below. */}
         <div style={{display:"flex",justifyContent:"flex-end",alignItems:"center",gap:8,padding:"2px 10px",background:"#111820",borderBottom:"1px solid #26323e",fontSize:11,fontFamily:"Inter,ui-sans-serif,system-ui,-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif"}}>
+        <span title={syncStatus.error||"Your journal is saved on this device and syncs when online."} style={{color:syncStatus.state==="error"?"#ed7070":syncStatus.pendingCount?"#efbb62":syncStatus.state==="offline"?"#efbb62":"#58c99a"}}>
+        {!navigator.onLine?(syncStatus.pendingCount?`OFFLINE · ${syncStatus.pendingCount} PENDING`:"OFFLINE"):syncStatus.state==="error"?"SYNC ERROR":syncStatus.pendingCount?`${syncStatus.pendingCount} PENDING`:syncStatus.state==="syncing"?"SYNCING":"SYNCED"}
+        </span>
+        <button onClick={()=>syncPending(session.user.id,{pull:true})} disabled={syncStatus.state==="syncing"} style={{background:"transparent",border:"1px solid #222",color:"#9aa7b4",fontSize:10,padding:"1px 6px",cursor:syncStatus.state==="syncing"?"default":"pointer",fontFamily:"inherit",letterSpacing:1}}>SYNC</button>
         <span style={{color:"#748291"}}>{session.user.email}</span>
         <button onClick={()=>supabase.auth.signOut()} style={{background:"transparent",border:"1px solid #222",color:"#9aa7b4",fontSize:10,padding:"1px 6px",cursor:"pointer",fontFamily:"inherit",letterSpacing:1}}>SIGN OUT</button>
         </div>
-        <JournalApp/>
+        <JournalApp userId={session.user.id}/>
         </div>
     );
   }
