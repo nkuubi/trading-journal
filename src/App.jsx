@@ -153,7 +153,9 @@ function pushLocalRecord(record){
     if(pushQueues.get(queueKey)===current)pushQueues.delete(queueKey);
   });
 }
-async function pushLocalRecordNow(record){
+async function pushLocalRecordNow(queued){
+  const record=await localRead(queued.userId,queued.key);
+  if(!record?.pending)return true;
   const {data:{session}}=await supabase.auth.getSession();
   if(session?.user?.id!==record.userId)throw new Error("Sign in to the same account to sync this device.");
   ownWrites.add(Date.parse(record.updatedAt));
@@ -245,6 +247,82 @@ async function sv(k,v){
     return true;
   }catch(error){
     if(userId)await publishSyncState(userId,"error",error?.message||String(error));
+    return false;
+  }
+}
+
+/* One row per trade / deposit, so two devices editing different items never
+ *   overwrite each other. Key: <list>:<itemId>. A delete is stored as a marker.
+ *   The old whole-list row is only read, never rewritten, and item rows override it. */
+async function fetchRows(prefix,columns){
+  const rows=[];
+  for(let from=0;;from+=1000){
+    const{data,error}=await supabase.from("kv").select(columns).like("key",prefix+"%").order("key").range(from,from+999);
+    if(error)throw error;
+    rows.push(...data);
+    if(data.length<1000)return rows.filter(r=>r.key.startsWith(prefix));
+  }
+}
+async function localRows(userId,prefix){
+  const db=await localDb();
+  return new Promise((resolve,reject)=>{
+    const request=db.transaction(LOCAL_STORE,"readonly").objectStore(LOCAL_STORE).getAll();
+    request.onsuccess=()=>resolve(request.result.filter(r=>r.userId===userId&&r.key.startsWith(prefix)));
+    request.onerror=()=>reject(request.error||new Error("Could not read offline storage."));
+  });
+}
+const hashText=s=>{let h=0;for(let i=0;i<s.length;i++)h=(h*31+s.charCodeAt(i))|0;return(h>>>0).toString(36);};
+const withId=x=>x.id!=null?x:{...x,id:"old-"+hashText(JSON.stringify(x))};
+async function loadList(k){
+  const legacy=((await load(k,[]))||[]).map(withId);
+  const userId=await currentUserId();
+  if(!userId)return legacy;
+  const prefix=k+":";
+  let rows=[];
+  try{
+    const before=new Map((await localRows(userId,prefix)).map(r=>[r.key,r]));
+    if(navigator.onLine){
+      try{
+        for(const remote of await fetchRows(prefix,"key,value,updated_at")){
+          const local=await localRead(userId,remote.key);
+          if(local&&(local.pending||local.revision!==before.get(remote.key)?.revision))continue;
+          await localWrite({id:userId+":"+remote.key,userId,key:remote.key,value:remote.value,updatedAt:remote.updated_at,revision:remote.updated_at,pending:false});
+        }
+      }catch(error){
+        await publishSyncState(userId,navigator.onLine?"error":"offline",error?.message||String(error));
+      }
+    }
+    rows=await localRows(userId,prefix);
+  }catch(error){
+    await publishSyncState(userId,"error",error?.message||String(error));
+  }
+  const items=new Map(legacy.map(x=>[String(x.id),x]));
+  const added=[];
+  for(const{key,value}of rows){
+    const id=key.slice(prefix.length);
+    if(value?.__deleted)items.delete(id);
+    else if(items.has(id))items.set(id,value);
+    else added.push(value);
+  }
+  added.sort((a,b)=>(parseFloat(b.id)||0)-(parseFloat(a.id)||0));
+  return[...added,...items.values()];
+}
+/* Write only what changed between two versions of a list. */
+async function saveList(k,prev,next){
+  try{
+    const userId=await currentUserId();
+    if(!userId)return false;
+    const old=new Map(prev.map(x=>[String(x.id),JSON.stringify(x)]));
+    const kept=new Set(next.map(x=>String(x.id)));
+    const changes=next.filter(x=>old.get(String(x.id))!==JSON.stringify(x)).map(x=>[String(x.id),x]);
+    for(const id of old.keys())if(!kept.has(id))changes.push([id,{__deleted:true}]);
+    for(const[id,value]of changes){
+      const key=k+":"+id;
+      await localWrite({id:userId+":"+key,userId,key,value,updatedAt:new Date().toISOString(),revision:crypto.randomUUID(),pending:true});
+    }
+    syncPending(userId);
+    return true;
+  }catch(error){
     return false;
   }
 }
@@ -958,11 +1036,11 @@ const BLANK={date:today(),closedDate:"",pair:"",session:"London",timeframe:"H1",
       if(!silent)setLoading(true);
       const K=acKey(acc);
       const [t,c,r,g,s,accs,li,dep,wl]=await Promise.all([
-        load(K+":t",[]),load(K+":c",[]),load(K+":r",{daily:[],weekly:[]}),
+        loadList(K+":t"),load(K+":c",[]),load(K+":r",{daily:[],weekly:[]}),
                                                          load(K+":g",{monthlyR:20,weeklyR:5,winRate:55,monthlyTrades:20}),
                                                          load(K+":s",{dailyLimit:3,monthlyLimit:6}),load("app:accounts",DEF_ACCS),
                                                          load(K+":li",[]),
-                                                         load(K+":dep",[]),load(K+":wl",{rows:[],equity:""}),
+                                                         loadList(K+":dep"),load(K+":wl",{rows:[],equity:""}),
       ]);
       if(seq!==loadSeq.current)return;
       setTrades(t);setCheckLog(c);setReviews(r);setGoals(g);setSettings(s);
@@ -983,8 +1061,9 @@ const BLANK={date:today(),closedDate:"",pair:"",session:"London",timeframe:"H1",
           await syncPending(userId);
           const {data,error}=await supabase.from("kv").select("key,updated_at").in("key",keys());
           if(error)throw error;
-          const timestamps=new Map((data||[]).map(row=>[row.key,row.updated_at]));
-          for(const key of keys()){
+          const items=(await Promise.all([":t:",":dep:"].map(p=>fetchRows(acKey(account)+p,"key,updated_at")))).flat();
+          const timestamps=new Map([...(data||[]),...items].map(row=>[row.key,row.updated_at]));
+          for(const key of timestamps.keys()){
             const remoteUpdatedAt=timestamps.get(key);
             if(!remoteUpdatedAt)continue;
             const local=await localRead(userId,key);
@@ -1001,10 +1080,11 @@ const BLANK={date:today(),closedDate:"",pair:"",session:"London",timeframe:"H1",
       };
       let debounce;
       const keySet=new Set(keys());
+      const prefixes=[acKey(account)+":t:",acKey(account)+":dep:"];
       const channel=supabase.channel("kv-sync:"+userId+":"+account)
       .on("postgres_changes",{event:"*",schema:"public",table:"kv",filter:"user_id=eq."+userId},payload=>{
         const row=payload.new;
-        if(!row||!keySet.has(row.key)||ownWrites.has(Date.parse(row.updated_at)))return;
+        if(!row||!(keySet.has(row.key)||prefixes.some(p=>row.key?.startsWith(p)))||ownWrites.has(Date.parse(row.updated_at)))return;
         clearTimeout(debounce);
         debounce=setTimeout(()=>{if(active)loadAll(account,{silent:true});},100);
       })
@@ -1034,8 +1114,8 @@ const BLANK={date:today(),closedDate:"",pair:"",session:"London",timeframe:"H1",
     },[account,loadAll,userId]);
     const K=acKey(account);
     const showToast=msg=>{setToast(msg);setTimeout(()=>setToast(""),2500);};
-    const saveTrades=async t=>{setTrades(t);const ok=await sv(K+":t",t);if(!ok)showToast("SAVE FAILED");return ok;};
-    const saveDeposits=async d=>{setDeposits(d);const ok=await sv(K+":dep",d);if(!ok)showToast("SAVE FAILED");return ok;};
+    const saveTrades=async t=>{setTrades(t);const ok=await saveList(K+":t",trades,t);if(!ok)showToast("SAVE FAILED");return ok;};
+    const saveDeposits=async d=>{setDeposits(d);const ok=await saveList(K+":dep",deposits,d);if(!ok)showToast("SAVE FAILED");return ok;};
     const saveWatch=w=>{setWatch(w);clearTimeout(watchTimer.current);watchTimer.current=setTimeout(()=>{watchTimer.current=null;sv(K+":wl",w);},250);};
     const saveCheckLog=async c=>{setCheckLog(c);await sv(K+":c",c);};
     const saveReviews=async r=>{setReviews(r);await sv(K+":r",r);};
