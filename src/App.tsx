@@ -2161,6 +2161,8 @@ export default function App() {
                 entries={activeDiaryEntries}
                 trades={activeTrades}
                 activeAccountId={writeAccountId}
+                settings={settings}
+                missedTrades={activeMissedTrades}
                 lifeIndexEntries={activeLifeIndex}
                 onSaveLifeIndex={handleSaveLifeIndex}
                 onDeleteLifeIndex={handleDeleteLifeIndex}

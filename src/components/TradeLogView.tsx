@@ -62,6 +62,7 @@ import {
 } from '../utils/analytics';
 import { ScreenshotPanel } from './ScreenshotPanel';
 import { CsvImportModal } from './CsvImportModal';
+import { TradeCritiqueCard } from './TradeCritiqueCard';
 
 interface TradeLogViewProps {
   trades: TradeRecord[];
@@ -2133,6 +2134,12 @@ export function TradeLogView({
                   className="px-3 py-2 bg-light-surface-container-low border border-light-outline-variant rounded-sm font-body text-body-md resize-y"
                 />
               </label>
+
+              <TradeCritiqueCard
+                trade={editDraft}
+                allTrades={allTrades}
+                settings={settings}
+              />
 
               {confirmDelete && (
                 <div className="p-gutter-md bg-light-error-container border border-light-error rounded-sm flex flex-col gap-gutter-sm">

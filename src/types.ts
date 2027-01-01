@@ -387,3 +387,75 @@ export interface TradeLogDrillFilter {
   date?: string | null;
   tradeId?: string | null;
 }
+
+export interface CoachBehavioralLeak {
+  title: string;
+  severity: 'high' | 'medium' | 'low';
+  evidence: string;
+  tradeIds: string[];
+  ruleRef: string;
+}
+
+export interface PeriodDebriefReport {
+  headline: string;
+  overallVerdict: 'Strong Discipline' | 'Mixed Execution' | 'Drift Detected' | 'Insufficient Sample';
+  sampleConfidence: 'Solid' | 'Moderate' | 'Low / Anecdotal';
+  sampleNote: string;
+  executiveSummary: string;
+  behavioralLeaks: CoachBehavioralLeak[];
+  psychologySignal: {
+    summary: string;
+    readinessCorrelation: string;
+    emotionalPattern: string;
+  };
+  missedSetupInsight: {
+    summary: string;
+    frictionPattern: string;
+  };
+  nextWeekFocus: Array<{
+    rule: string;
+    measurableTarget: string;
+    why: string;
+  }>;
+  strengthsToKeep: string[];
+}
+
+export interface SavedCoachDebrief {
+  id: string;
+  accountId: string;
+  createdAt: string;
+  label: string;
+  tradeCount: number;
+  closedCount: number;
+  netR: number;
+  report: PeriodDebriefReport;
+}
+
+export interface TradeCritiqueReport {
+  headline: string;
+  processScore: number;
+  gradeAssessment: 'Grade Verified' | 'Over-Graded' | 'Under-Graded';
+  verdictSummary: string;
+  ruleChecks: Array<{
+    rule: string;
+    status: 'pass' | 'warn' | 'fail' | 'unknown';
+    finding: string;
+  }>;
+  biasesAndPatterns: string[];
+  chartObservations: string[];
+  actionableTakeaway: string;
+  reflectionQuestion: string;
+}
+
+export interface DevilsAdvocateReport {
+  riskAlertLevel: 'clear' | 'caution' | 'high-risk';
+  headline: string;
+  historicalContext: string;
+  challengeQuestions: Array<{
+    question: string;
+    basedOn: string;
+    tradeIds: string[];
+  }>;
+  blindSpots: string[];
+  permissionCheck: string;
+}

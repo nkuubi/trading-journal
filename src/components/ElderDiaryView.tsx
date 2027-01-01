@@ -1,10 +1,12 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Activity, BookOpen, ClipboardCheck, Image, Link2, Plus, Search, Trash2, X } from 'lucide-react';
+import { Activity, BookOpen, ClipboardCheck, Image, Link2, Plus, Search, Sparkles, Trash2, X } from 'lucide-react';
 import {
+  AccountSettings,
   DailyReviewEntry,
   DiaryEntry,
   DiaryMood,
   LifeIndexEntry,
+  MissedTradeRecord,
   TradeGrade,
   TradeRecord,
   WeeklyReviewEntry,
@@ -19,11 +21,14 @@ import {
   lifeIndexToReadiness,
 } from '../utils/tradingRules';
 import { ScreenshotPanel } from './ScreenshotPanel';
+import { CoachDebriefPanel } from './CoachDebriefPanel';
 
 interface ElderDiaryViewProps {
   entries: DiaryEntry[];
   trades: TradeRecord[];
   activeAccountId: string;
+  settings?: AccountSettings;
+  missedTrades?: MissedTradeRecord[];
   lifeIndexEntries?: LifeIndexEntry[];
   onSaveLifeIndex?: (entry: LifeIndexEntry) => void;
   onDeleteLifeIndex?: (entry: LifeIndexEntry) => void;
@@ -62,6 +67,8 @@ export function ElderDiaryView({
   entries,
   trades,
   activeAccountId,
+  settings,
+  missedTrades = [],
   lifeIndexEntries = [],
   onSaveLifeIndex,
   onDeleteLifeIndex,
@@ -79,6 +86,7 @@ export function ElderDiaryView({
 }: ElderDiaryViewProps) {
   const [activeTab, setActiveTab] = useState<'diary' | 'reviews' | 'life-index'>('diary');
   const [reviewMode, setReviewMode] = useState<'daily' | 'weekly'>('daily');
+  const [coachOpen, setCoachOpen] = useState(false);
   const [search, setSearch] = useState('');
   const [moodFilter, setMoodFilter] = useState<DiaryMood | 'all'>('all');
   const [editorOpen, setEditorOpen] = useState(false);
@@ -459,6 +467,7 @@ export function ElderDiaryView({
 
       {activeTab === 'reviews' ? (
         <div className="flex flex-col gap-gutter-lg">
+          <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="inline-flex w-fit items-center p-1 bg-light-surface-container-low border border-light-outline-variant rounded-sm gap-1">
             <button
               type="button"
@@ -482,6 +491,17 @@ export function ElderDiaryView({
             >
               Weekly Scorecard ({weeklyReviews.length})
             </button>
+          </div>
+          {settings && (
+            <button
+              type="button"
+              onClick={() => setCoachOpen(true)}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-light-primary text-light-on-primary rounded-sm font-label text-label-sm uppercase hover:bg-light-primary-container"
+            >
+              <Sparkles className="w-3.5 h-3.5" aria-hidden="true" />
+              AI Coach Debrief
+            </button>
+          )}
           </div>
 
           {reviewMode === 'daily' ? (
@@ -1518,6 +1538,34 @@ export function ElderDiaryView({
             </div>
           </form>
         </div>
+      )}
+
+      {settings && (
+        <CoachDebriefPanel
+          open={coachOpen}
+          periodLabel={
+            reviewMode === 'weekly' ? `Week of ${wkStart} to ${wkEnd}` : 'Recent Diary & Reviews'
+          }
+          trades={
+            reviewMode === 'weekly'
+              ? trades.filter((t) => t.date >= wkStart && t.date <= wkEnd)
+              : trades
+          }
+          diaryEntries={
+            reviewMode === 'weekly'
+              ? entries.filter((d) => d.date >= wkStart && d.date <= wkEnd)
+              : entries
+          }
+          missedTrades={missedTrades}
+          lifeIndexEntries={lifeIndexEntries}
+          dailyReviews={dailyReviews}
+          weeklyReviews={weeklyReviews}
+          settings={settings}
+          activeSystem="all"
+          onClose={() => setCoachOpen(false)}
+          onOpenTrade={onOpenTrade}
+          onNotify={onNotify}
+        />
       )}
     </div>
   );

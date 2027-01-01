@@ -47,6 +47,7 @@ import {
   TIMEFRAME_STACKS,
 } from '../utils/tradingRules';
 import { ScreenshotPanel } from './ScreenshotPanel';
+import { DevilsAdvocateCard } from './DevilsAdvocateCard';
 import { saveScreenshot, ScreenshotAttachment } from '../utils/screenshots';
 import { supabase, uploadScreenshotToSupabase } from '../utils/supabase';
 
@@ -1682,6 +1683,39 @@ export function SetupChecklistView({
             title="Pre-Trade Chart Snapshots"
             stagedItems={stagedShots}
             onStagedChange={setStagedShots}
+          />
+
+          <DevilsAdvocateCard
+            draft={{
+              instrument,
+              direction,
+              setupId,
+              system: activeSetupDef.system,
+              session: getTradingSession(entryTime) ?? undefined,
+              timeframeStack,
+              impulseColor,
+              higherImpulse: higherImpulse || undefined,
+              intermediateImpulse: intermediateImpulse || undefined,
+              elderStrategy:
+                activeSetupDef.system === 'elder' || activeSetupDef.system === 'combined'
+                  ? elderStrategy
+                  : undefined,
+              riskPercent,
+              plannedRR: Number(calc.plannedRR.toFixed(2)),
+              computedGrade,
+              checklistPassed: checkedCount,
+              checklistTotal: CHECKLIST_RULES.length,
+              lifeIndexTotal: lifeEntryForDate?.total,
+              apgarScore:
+                (activeSetupDef.system === 'elder' || activeSetupDef.system === 'combined') &&
+                elderStrategy === 'False breakout + divergence'
+                  ? apgar.score
+                  : undefined,
+              dualImpulseVeto: dualVeto.blocked,
+              notes,
+            }}
+            trades={trades}
+            settings={settings}
           />
 
           <button

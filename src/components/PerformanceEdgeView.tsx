@@ -8,6 +8,7 @@ import {
   Printer,
   RotateCcw,
   Settings2,
+  Sparkles,
   Upload,
 } from 'lucide-react';
 import {
@@ -34,6 +35,7 @@ import {
 import { INSTRUMENTS } from '../data/seedTrades';
 import { MaeMfeScatterCard } from './MaeMfeScatterCard';
 import { RollingEdgeCard } from './RollingEdgeCard';
+import { CoachDebriefPanel } from './CoachDebriefPanel';
 import { listAllScreenshots } from '../utils/screenshots';
 import {
   computeCashFlowSummary,
@@ -135,6 +137,7 @@ export function PerformanceEdgeView({
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>('desc');
   const [confirmReset, setConfirmReset] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [coachOpen, setCoachOpen] = useState(false);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
 
@@ -751,6 +754,15 @@ export function PerformanceEdgeView({
             className="hidden"
             aria-label="Import backup JSON file"
           />
+
+          <button
+            type="button"
+            onClick={() => setCoachOpen(true)}
+            className="inline-flex items-center justify-center gap-gutter-xs px-gutter-sm py-gutter-sm bg-light-primary text-light-on-primary border border-light-primary rounded-sm hover:bg-light-primary-container focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-light-primary transition-colors whitespace-nowrap"
+          >
+            <Sparkles className="w-4 h-4 shrink-0" aria-hidden="true" />
+            <span className="font-label text-label-lg">AI Coach</span>
+          </button>
 
           <button
             type="button"
@@ -2656,6 +2668,32 @@ export function PerformanceEdgeView({
           onOpenTrade={(tradeId) => onDrillToTrades({ tradeId })}
         />
       </section>
+
+      <CoachDebriefPanel
+        open={coachOpen}
+        periodLabel={
+          periodFilter === 'all'
+            ? 'All Time'
+            : periodFilter === '30d'
+              ? 'Trailing 30 Days'
+              : periodFilter === '90d'
+                ? 'Trailing 90 Days'
+                : periodFilter === 'custom'
+                  ? `${customFrom || 'Start'} to ${customTo || 'Today'}`
+                  : periodOptions.find((p) => p.id === periodFilter)?.label || periodFilter
+        }
+        trades={scopedTrades}
+        diaryEntries={diaryEntries}
+        missedTrades={missedTrades}
+        lifeIndexEntries={lifeIndex}
+        dailyReviews={dailyReviews}
+        weeklyReviews={weeklyReviews}
+        settings={settings}
+        activeSystem={activeSystem}
+        onClose={() => setCoachOpen(false)}
+        onOpenTrade={(tradeId) => onDrillToTrades({ tradeId })}
+        onNotify={onNotify}
+      />
     </div>
   );
 }
