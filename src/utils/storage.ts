@@ -12,7 +12,7 @@ import {
   WatchlistItem,
   WeeklyReviewEntry,
 } from '../types';
-import { buildSeedTrades, INITIAL_DIARY_ENTRIES } from '../data/seedTrades';
+import { INITIAL_DIARY_ENTRIES } from '../data/seedTrades';
 
 const TRADES_KEY = 'meridian-ledger-trades-v1';
 const DIARY_KEY = 'meridian-ledger-diary-v1';
@@ -103,18 +103,16 @@ function handleWriteError(err: unknown): StorageResult {
 export function loadTrades(): TradeRecord[] {
   try {
     const raw = localStorage.getItem(TRADES_KEY);
-    if (raw) {
+    if (raw !== null) {
       const parsed = JSON.parse(raw);
-      if (Array.isArray(parsed) && parsed.length > 0) {
-        return parsed;
-      }
+      if (Array.isArray(parsed)) return parsed as TradeRecord[];
     }
   } catch {
-    // Fallback to seed data if storage is unavailable or corrupted
+    // Replace corrupted local data with an empty journal.
   }
-  const seeded = buildSeedTrades();
-  saveTrades(seeded);
-  return seeded;
+  const emptyTrades: TradeRecord[] = [];
+  saveTrades(emptyTrades);
+  return emptyTrades;
 }
 
 export function saveTrades(trades: TradeRecord[]): StorageResult {
@@ -668,7 +666,7 @@ export function resetAllData(): {
   weeklyReviews: WeeklyReviewEntry[];
   missedTrades: MissedTradeRecord[];
 } {
-  const trades = buildSeedTrades();
+  const trades: TradeRecord[] = [];
   const diary = INITIAL_DIARY_ENTRIES;
   const accounts = DEFAULT_ACCOUNTS;
   const settings = DEFAULT_ACCOUNT_SETTINGS;

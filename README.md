@@ -12,9 +12,10 @@ npm install
 npm run dev
 ```
 
-The app stores data in the browser by default. To enable Supabase sign-in and
-cloud sync, configure the Supabase variables and run `supabase/schema.sql` in
-the Supabase SQL editor. While signed in with background sync enabled, local
+The app stores data in the browser by default, and a fresh browser profile
+starts with an empty trade log. To enable Supabase sign-in and cloud sync,
+configure the Supabase variables and run `supabase/schema.sql` in the Supabase
+SQL editor. While signed in with background sync enabled, local
 edits upload automatically, remote changes reconcile every minute while the
 app is open, and offline changes retry on reconnect or when the app returns to
 the foreground. AI Coach also requires a signed-in Supabase user and the
