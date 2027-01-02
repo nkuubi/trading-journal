@@ -15,6 +15,7 @@ import {
   supabase,
   uploadScreenshotToSupabase,
 } from '../utils/supabase';
+import { clearPendingDeletes, recordPendingDeletes } from '../utils/storage';
 import { ChartMarkupModal } from './ChartMarkupModal';
 
 interface ChartLabTabProps {
@@ -271,8 +272,13 @@ export function ChartLabTab({
 
   const handleDeleteShot = async (item: EnrichedShot) => {
     await deleteScreenshot(item.shot.id);
-    if (cloudUserId && navigator.onLine) {
-      void deleteScreenshotFromSupabase(cloudUserId, item.shot.id);
+    if (cloudUserId) {
+      recordPendingDeletes('screenshots', [item.shot.id]);
+      if (navigator.onLine) {
+        void deleteScreenshotFromSupabase(cloudUserId, item.shot.id).then((res) => {
+          if (res.ok) clearPendingDeletes('screenshots', [item.shot.id]);
+        });
+      }
     }
     const updatedList = await listAllScreenshots();
     setShots(updatedList.sort((a, b) => b.createdAt.localeCompare(a.createdAt)));

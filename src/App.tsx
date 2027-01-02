@@ -262,6 +262,9 @@ export default function App() {
     settings,
   });
   const initialPulledUserRef = useRef<string | null>(null);
+  const syncInFlightRef = useRef(false);
+  const syncRequestedRef = useRef(false);
+  const backgroundPullRef = useRef<() => void>(() => {});
 
   useEffect(() => {
     cloudUserRef.current = cloudUser;
@@ -551,6 +554,12 @@ export default function App() {
         if (res.ok) clearPendingDeletes('missedTrades', [id]);
       }
     }
+    if (pending.screenshots.length > 0) {
+      for (const id of pending.screenshots) {
+        const res = await deleteScreenshotFromSupabase(userId, id);
+        if (res.ok) clearPendingDeletes('screenshots', [id]);
+      }
+    }
   }, []);
 
   const stripTombstonedRemote = useCallback((remote: WorkspaceSnapshot): WorkspaceSnapshot => {
@@ -591,6 +600,11 @@ export default function App() {
         setSyncStatus('offline');
         return;
       }
+      if (syncInFlightRef.current) {
+        syncRequestedRef.current = true;
+        return;
+      }
+      syncInFlightRef.current = true;
       setCloudSyncBusy(true);
       setSyncStatus('syncing');
       setSyncError(null);
@@ -611,13 +625,27 @@ export default function App() {
         applyCloudSnapshot(merged);
         if (hasLocalAdditions) {
           const pushRes = await pushFullWorkspaceToSupabase(user.id, merged);
-          if (pushRes.ok && pushRes.data) {
+          if (!pushRes.ok) {
+            setSyncStatus('error');
+            setSyncError(pushRes.error || 'Failed to upload local changes.');
+            return;
+          }
+          if (pushRes.data) {
             setLastPayloadBytes(pushRes.data.payloadBytes);
             setLastSyncedAt(pushRes.data.updatedAt);
           }
         } else {
           setLastSyncedAt(new Date().toISOString());
           setLastPayloadBytes(new TextEncoder().encode(JSON.stringify(merged)).length);
+        }
+        const screenshots = await syncMissingLocalScreenshotsToSupabase(
+          user.id,
+          await listAllScreenshots()
+        );
+        if (!screenshots.ok) {
+          setSyncStatus('error');
+          setSyncError(`Screenshot sync warning: ${screenshots.error}`);
+          return;
         }
         setSyncStatus('synced');
         setSyncMessage(`Synced ${merged.trades.length} trades across ${merged.accounts.length} account(s).`);
@@ -627,7 +655,12 @@ export default function App() {
           );
         }
       } finally {
+        syncInFlightRef.current = false;
         setCloudSyncBusy(false);
+        if (syncRequestedRef.current) {
+          syncRequestedRef.current = false;
+          window.setTimeout(() => backgroundPullRef.current(), 0);
+        }
       }
     },
     [applyCloudSnapshot, buildCurrentSnapshot, flushPendingDeletes, stripTombstonedRemote, notify]
@@ -641,12 +674,18 @@ export default function App() {
         setSyncStatus('offline');
         return;
       }
+      if (syncInFlightRef.current) {
+        syncRequestedRef.current = true;
+        return;
+      }
+      syncInFlightRef.current = true;
       setCloudSyncBusy(true);
       setSyncStatus('syncing');
       setSyncError(null);
       try {
+        await flushPendingDeletes(user.id);
         const res = await pushFullWorkspaceToSupabase(user.id, buildCurrentSnapshot(), {
-          pruneRemote: true,
+          pruneRemote: !silent,
         });
         if (!res.ok) {
           setSyncStatus('error');
@@ -654,21 +693,23 @@ export default function App() {
           if (!silent) notify(res.error || 'Failed to push data to Supabase.');
           return;
         }
-        clearAllPendingDeletes();
         if (res.data) {
           setLastPayloadBytes(res.data.payloadBytes);
           setLastSyncedAt(res.data.updatedAt);
         }
         setSyncStatus('synced');
+        const shotRes = await syncMissingLocalScreenshotsToSupabase(
+          user.id,
+          await listAllScreenshots()
+        );
+        if (!shotRes.ok) {
+          setSyncStatus('error');
+          setSyncError(`Screenshot sync warning: ${shotRes.error}`);
+          if (!silent) notify(`Records synced; screenshot upload warning: ${shotRes.error}`);
+          return;
+        }
+        const uploadedCount = shotRes.data ?? 0;
         if (!silent) {
-          const allShots = await listAllScreenshots();
-          const shotRes = await syncMissingLocalScreenshotsToSupabase(user.id, allShots);
-          if (!shotRes.ok && shotRes.error) {
-            setSyncError(`Screenshot warning: ${shotRes.error}`);
-            notify(`Records synced; screenshot upload warning: ${shotRes.error}`);
-            return;
-          }
-          const uploadedCount = shotRes.data ?? 0;
           setSyncMessage(
             uploadedCount > 0
               ? `Uploaded workspace + ${uploadedCount} chart screenshot(s).`
@@ -680,23 +721,38 @@ export default function App() {
               : 'Synced local workspace and pruned deleted records in Supabase.'
           );
         } else {
-          setSyncMessage('Auto-synced changes to Supabase.');
+          setSyncMessage(
+            uploadedCount > 0
+              ? `Background sync uploaded ${uploadedCount} chart screenshot(s).`
+              : 'Background sync completed.'
+          );
         }
       } finally {
+        syncInFlightRef.current = false;
         setCloudSyncBusy(false);
+        if (syncRequestedRef.current) {
+          syncRequestedRef.current = false;
+          window.setTimeout(() => backgroundPullRef.current(), 0);
+        }
       }
     },
-    [buildCurrentSnapshot, notify]
+    [buildCurrentSnapshot, flushPendingDeletes, notify]
   );
 
   const handleToggleAutoSync = useCallback(
     (enabled: boolean) => {
       setAutoSyncEnabled(enabled);
       saveAutoSyncEnabled(enabled);
-      notify(enabled ? 'Live auto-sync enabled.' : 'Live auto-sync paused.');
+      notify(enabled ? 'Background sync enabled.' : 'Background sync paused.');
     },
     [notify]
   );
+
+  useEffect(() => {
+    backgroundPullRef.current = () => {
+      void handleCloudPull(true);
+    };
+  }, [handleCloudPull]);
 
   // Listen to Supabase auth session changes (only active when env vars are set)
   useEffect(() => {
@@ -710,6 +766,11 @@ export default function App() {
     const syncOnSignIn = async (user: SupabaseAuthUser) => {
       if (initialPulledUserRef.current === user.id) return;
       initialPulledUserRef.current = user.id;
+      if (syncInFlightRef.current) {
+        syncRequestedRef.current = true;
+        return;
+      }
+      syncInFlightRef.current = true;
       setCloudSyncBusy(true);
       setSyncStatus('syncing');
       setSyncError(null);
@@ -718,6 +779,7 @@ export default function App() {
         const res = await pullWorkspaceFromSupabase(user.id);
         if (!active) return;
         if (!res.ok || !res.data) {
+          initialPulledUserRef.current = null;
           setSyncStatus('error');
           setSyncError(res.error || 'Initial sync failed.');
           return;
@@ -743,7 +805,13 @@ export default function App() {
           applyCloudSnapshot(merged);
           if (hasLocalAdditions) {
             const pRes = await pushFullWorkspaceToSupabase(user.id, merged);
-            if (pRes.ok && pRes.data) {
+            if (!pRes.ok) {
+              initialPulledUserRef.current = null;
+              setSyncStatus('error');
+              setSyncError(pRes.error || 'Initial upload failed.');
+              return;
+            }
+            if (pRes.data) {
               setLastPayloadBytes(pRes.data.payloadBytes);
               setLastSyncedAt(pRes.data.updatedAt);
             }
@@ -756,7 +824,13 @@ export default function App() {
           notify(`Merged ${merged.trades.length} trades with Supabase.`);
         } else {
           const pRes = await pushFullWorkspaceToSupabase(user.id, buildCurrentSnapshot());
-          if (pRes.ok && pRes.data) {
+          if (!pRes.ok) {
+            initialPulledUserRef.current = null;
+            setSyncStatus('error');
+            setSyncError(pRes.error || 'Initial cloud workspace setup failed.');
+            return;
+          }
+          if (pRes.data) {
             setLastPayloadBytes(pRes.data.payloadBytes);
             setLastSyncedAt(pRes.data.updatedAt);
           }
@@ -767,7 +841,12 @@ export default function App() {
           notify('Initialized your Supabase cloud workspace with local data.');
         }
       } finally {
+        syncInFlightRef.current = false;
         if (active) setCloudSyncBusy(false);
+        if (syncRequestedRef.current) {
+          syncRequestedRef.current = false;
+          window.setTimeout(() => backgroundPullRef.current(), 0);
+        }
       }
     };
 
@@ -806,6 +885,24 @@ export default function App() {
     return subscribeWorkspaceRealtime(cloudUser.id, () => {
       void handleCloudPull(true);
     });
+  }, [cloudUser, autoSyncEnabled, isOnline, handleCloudPull]);
+
+  useEffect(() => {
+    if (!cloudUser || !autoSyncEnabled || !isOnline || initialPulledUserRef.current !== cloudUser.id) {
+      return;
+    }
+    const syncWhenVisible = () => {
+      if (document.visibilityState === 'visible') void handleCloudPull(true);
+    };
+    syncWhenVisible();
+    window.addEventListener('focus', syncWhenVisible);
+    document.addEventListener('visibilitychange', syncWhenVisible);
+    const intervalId = window.setInterval(syncWhenVisible, 60_000);
+    return () => {
+      window.removeEventListener('focus', syncWhenVisible);
+      document.removeEventListener('visibilitychange', syncWhenVisible);
+      window.clearInterval(intervalId);
+    };
   }, [cloudUser, autoSyncEnabled, isOnline, handleCloudPull]);
 
   // Debounced auto-push on local edits (after initial sign-in pull completes)
@@ -1097,7 +1194,12 @@ export default function App() {
           const deletedShotIds = await deleteScreenshotsForOwner(key);
           if (uid) {
             for (const sId of deletedShotIds) {
-              void deleteScreenshotFromSupabase(uid, sId);
+              recordPendingDeletes('screenshots', [sId]);
+              if (navigator.onLine) {
+                void deleteScreenshotFromSupabase(uid, sId).then((res) => {
+                  if (res.ok) clearPendingDeletes('screenshots', [sId]);
+                });
+              }
             }
           }
         }
@@ -1776,7 +1878,14 @@ export default function App() {
         const deletedIds = await deleteScreenshotsForOwner(`missed:${item.id}`);
         const uid = cloudUserRef.current?.id;
         if (uid) {
-          for (const sid of deletedIds) void deleteScreenshotFromSupabase(uid, sid);
+          for (const sid of deletedIds) {
+            recordPendingDeletes('screenshots', [sid]);
+            if (navigator.onLine) {
+              void deleteScreenshotFromSupabase(uid, sid).then((res) => {
+                if (res.ok) clearPendingDeletes('screenshots', [sid]);
+              });
+            }
+          }
         }
       })();
       const uid = cloudUserRef.current?.id;

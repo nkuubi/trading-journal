@@ -14,6 +14,7 @@ import {
   supabase,
   uploadScreenshotToSupabase,
 } from '../utils/supabase';
+import { clearPendingDeletes, recordPendingDeletes } from '../utils/storage';
 import { ChartMarkupModal } from './ChartMarkupModal';
 
 interface ScreenshotPanelProps {
@@ -195,7 +196,12 @@ export function ScreenshotPanel({
     const ok = await deleteScreenshot(id);
     if (!ok) return;
     if (cloudUserId) {
-      void deleteScreenshotFromSupabase(cloudUserId, id);
+      recordPendingDeletes('screenshots', [id]);
+      if (navigator.onLine) {
+        void deleteScreenshotFromSupabase(cloudUserId, id).then((res) => {
+          if (res.ok) clearPendingDeletes('screenshots', [id]);
+        });
+      }
     }
     const next = items.filter((item) => item.id !== id);
     setStoredItems(next);

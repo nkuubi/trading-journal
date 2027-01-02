@@ -553,6 +553,7 @@ export interface PendingDeletes {
   dailyReviews: string[];
   weeklyReviews: string[];
   missedTrades: string[];
+  screenshots: string[];
 }
 
 const PENDING_DELETES_KEY = 'meridian-ledger-pending-deletes-v1';
@@ -568,6 +569,7 @@ const EMPTY_TOMBSTONES: PendingDeletes = {
   dailyReviews: [],
   weeklyReviews: [],
   missedTrades: [],
+  screenshots: [],
 };
 
 export function loadPendingDeletes(): PendingDeletes {
@@ -585,6 +587,7 @@ export function loadPendingDeletes(): PendingDeletes {
         dailyReviews: [],
         weeklyReviews: [],
         missedTrades: [],
+        screenshots: [],
       };
     const parsed = JSON.parse(raw) as Partial<PendingDeletes>;
     return {
@@ -598,21 +601,10 @@ export function loadPendingDeletes(): PendingDeletes {
       dailyReviews: Array.isArray(parsed.dailyReviews) ? parsed.dailyReviews.map(String) : [],
       weeklyReviews: Array.isArray(parsed.weeklyReviews) ? parsed.weeklyReviews.map(String) : [],
       missedTrades: Array.isArray(parsed.missedTrades) ? parsed.missedTrades.map(String) : [],
+      screenshots: Array.isArray(parsed.screenshots) ? parsed.screenshots.map(String) : [],
     };
   } catch {
-    return {
-      ...EMPTY_TOMBSTONES,
-      trades: [],
-      diary: [],
-      accounts: [],
-      instruments: [],
-      cashFlows: [],
-      watchlist: [],
-      lifeIndex: [],
-      dailyReviews: [],
-      weeklyReviews: [],
-      missedTrades: [],
-    };
+    return { ...EMPTY_TOMBSTONES };
   }
 }
 

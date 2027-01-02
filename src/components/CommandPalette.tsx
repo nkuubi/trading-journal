@@ -173,7 +173,7 @@ export function CommandPalette({
         id: 'act-cloud',
         group: 'Actions',
         title: 'Cloud Sync & Auto-Sync',
-        subtitle: 'Supabase sync status, manual push/pull & live toggle',
+        subtitle: 'Supabase sync status, background sync & manual push/pull',
         keywords: 'supabase sync backup cloud realtime',
         icon: Cloud,
         onSelect: () => onOpenWorkspaceTab('cloud'),

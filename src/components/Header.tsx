@@ -1637,10 +1637,10 @@ export function Header({
                         <div className="flex items-center justify-between px-3 py-2 bg-light-surface-container-low border border-light-outline-variant rounded-sm">
                           <div className="flex flex-col">
                             <span className="font-label text-label-sm uppercase text-light-on-surface">
-                              Live Auto-Sync &amp; Realtime
+                              Background Sync &amp; Realtime
                             </span>
                             <span className="font-body text-xs text-light-on-surface-variant">
-                              Automatically push edits after 1.8s and pull live updates from other devices.
+                              Push edits after 1.8s; reconcile on reconnect, tab resume, and every minute while open.
                             </span>
                           </div>
                           <button
@@ -1671,8 +1671,8 @@ export function Header({
 
                       <p className="font-body text-xs text-light-on-surface-variant">
                         Every trade, account, instrument, diary entry, review, goal, and chart
-                        screenshot syncs automatically while signed in using last-write-wins
-                        timestamps.
+                        screenshot syncs while signed in using last-write-wins timestamps. Offline
+                        changes queue locally until the app reconnects.
                       </p>
                     </div>
                   ) : (
