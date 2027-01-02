@@ -106,7 +106,7 @@ function mergeByKey<T extends { updatedAt?: string }>(
   local: T[],
   remote: T[],
   keyFn: (item: T) => string
-): { merged: T[]; localOnly: T[] } {
+): { merged: T[]; hasLocalChanges: boolean } {
   const localMap = new Map<string, T>();
   for (const item of local) localMap.set(keyFn(item), item);
 
@@ -114,35 +114,38 @@ function mergeByKey<T extends { updatedAt?: string }>(
   for (const item of remote) remoteMap.set(keyFn(item), item);
 
   const merged: T[] = [];
-  const localOnly: T[] = [];
+  let hasLocalChanges = false;
 
   for (const [k, rItem] of remoteMap.entries()) {
     const lItem = localMap.get(k);
     if (!lItem) {
       merged.push(rItem);
+    } else if (parseMs(lItem.updatedAt) > parseMs(rItem.updatedAt)) {
+      merged.push(lItem);
+      hasLocalChanges = true;
     } else {
-      merged.push(parseMs(lItem.updatedAt) > parseMs(rItem.updatedAt) ? lItem : rItem);
+      merged.push(rItem);
     }
   }
 
   for (const [k, lItem] of localMap.entries()) {
     if (!remoteMap.has(k)) {
       merged.push(lItem);
-      localOnly.push(lItem);
+      hasLocalChanges = true;
     }
   }
 
-  return { merged, localOnly };
+  return { merged, hasLocalChanges };
 }
 
 /**
  * Last-write-wins merge across local & remote snapshots using updatedAt timestamps.
- * Preserves local-only records that have not yet been uploaded instead of wiping them.
+ * Reports local winners so the caller uploads both new records and newer local edits.
  */
 export function mergeWorkspaceSnapshots(
   local: WorkspaceSnapshot,
   remote: WorkspaceSnapshot
-): { merged: WorkspaceSnapshot; hasLocalAdditions: boolean } {
+): { merged: WorkspaceSnapshot; hasLocalChanges: boolean } {
   const acc = mergeByKey(local.accounts, remote.accounts, (a) => a.id);
   const inst = mergeByKey(
     local.customInstruments,
@@ -160,25 +163,26 @@ export function mergeWorkspaceSnapshots(
   const mt = mergeByKey(local.missedTrades, remote.missedTrades, (m) => m.id);
 
   let settings: AccountSettings | null = remote.settings ?? local.settings;
+  let hasLocalSettingsChange = Boolean(local.settings && !remote.settings);
   if (local.settings && remote.settings) {
-    settings =
-      parseMs(local.settings.updatedAt) > parseMs(remote.settings.updatedAt)
-        ? local.settings
-        : remote.settings;
+    hasLocalSettingsChange =
+      parseMs(local.settings.updatedAt) > parseMs(remote.settings.updatedAt);
+    settings = hasLocalSettingsChange ? local.settings : remote.settings;
   }
 
-  const hasLocalAdditions =
-    acc.localOnly.length > 0 ||
-    inst.localOnly.length > 0 ||
-    trd.localOnly.length > 0 ||
-    dry.localOnly.length > 0 ||
-    cf.localOnly.length > 0 ||
-    wl.localOnly.length > 0 ||
-    li.localOnly.length > 0 ||
-    gl.localOnly.length > 0 ||
-    dr.localOnly.length > 0 ||
-    wr.localOnly.length > 0 ||
-    mt.localOnly.length > 0;
+  const hasLocalChanges =
+    hasLocalSettingsChange ||
+    acc.hasLocalChanges ||
+    inst.hasLocalChanges ||
+    trd.hasLocalChanges ||
+    dry.hasLocalChanges ||
+    cf.hasLocalChanges ||
+    wl.hasLocalChanges ||
+    li.hasLocalChanges ||
+    gl.hasLocalChanges ||
+    dr.hasLocalChanges ||
+    wr.hasLocalChanges ||
+    mt.hasLocalChanges;
 
   return {
     merged: {
@@ -195,7 +199,7 @@ export function mergeWorkspaceSnapshots(
       weeklyReviews: wr.merged.sort((a, b) => b.weekStart.localeCompare(a.weekStart)),
       missedTrades: mt.merged.sort((a, b) => b.date.localeCompare(a.date)),
     },
-    hasLocalAdditions,
+    hasLocalChanges,
   };
 }
 

@@ -618,12 +618,12 @@ export default function App() {
           return;
         }
         const cleanedRemote = stripTombstonedRemote(res.data);
-        const { merged, hasLocalAdditions } = mergeWorkspaceSnapshots(
+        const { merged, hasLocalChanges } = mergeWorkspaceSnapshots(
           buildCurrentSnapshot(),
           cleanedRemote
         );
         applyCloudSnapshot(merged);
-        if (hasLocalAdditions) {
+        if (hasLocalChanges) {
           const pushRes = await pushFullWorkspaceToSupabase(user.id, merged);
           if (!pushRes.ok) {
             setSyncStatus('error');
@@ -798,12 +798,12 @@ export default function App() {
           cleanedRemote.missedTrades.length > 0 ||
           cleanedRemote.settings !== null;
         if (hasCloudData) {
-          const { merged, hasLocalAdditions } = mergeWorkspaceSnapshots(
+          const { merged, hasLocalChanges } = mergeWorkspaceSnapshots(
             buildCurrentSnapshot(),
             cleanedRemote
           );
           applyCloudSnapshot(merged);
-          if (hasLocalAdditions) {
+          if (hasLocalChanges) {
             const pRes = await pushFullWorkspaceToSupabase(user.id, merged);
             if (!pRes.ok) {
               initialPulledUserRef.current = null;
